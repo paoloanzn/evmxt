@@ -1,0 +1,27 @@
+name: Tests
+
+on:
+  pull_request:
+    branches: [refactor/zig-rewrite]
+  push:
+    branches: [refactor/zig-rewrite]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependency for the Lua bindings
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsecret-1-dev
+
+      - name: Build evmxt and run the test suite
+        run: VCPKG_ROOT="$VCPKG_INSTALLATION_ROOT" sh tests/run.sh
