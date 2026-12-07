@@ -2,9 +2,8 @@ name: Tests
 
 on:
   pull_request:
-    branches: [refactor/zig-rewrite]
   push:
-    branches: [refactor/zig-rewrite]
+    branches: [master, refactor/zig-rewrite]
 
 permissions:
   contents: read
