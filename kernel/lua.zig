@@ -61,6 +61,11 @@ pub const Lua = struct {
         return c.luaL_loadfilex(l.L, path, null) == c.LUA_OK;
     }
 
+    /// Load a chunk from text and push it as a function, or push the error message.
+    pub fn loadString(l: Lua, code: [:0]const u8) bool {
+        return c.luaL_loadstring(l.L, code) == c.LUA_OK;
+    }
+
     pub fn pcall(l: Lua, nargs: c_int, nresults: c_int) bool {
         return c.lua_pcallk(l.L, nargs, nresults, 0, 0, null) == c.LUA_OK;
     }

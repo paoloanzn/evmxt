@@ -12,6 +12,7 @@ const c = @import("c");
 const eth = @import("eth.zig");
 const hex = @import("hex.zig");
 const lua = @import("lua.zig");
+const lua_abi = @import("lua_abi.zig");
 const mem = @import("mem.zig");
 const rpc = @import("rpc.zig");
 
@@ -282,13 +283,7 @@ fn prepareContractCall(ctx: Ctx) Error!ContractCall {
 }
 
 fn encodeCall(ctx: Ctx, call_index: c_int) Error![]const u8 {
-    var buffer: c.abi_buffer = .{ .data = null, .len = 0 };
-    var message: [2048:0]u8 = @splat(0);
-    if (c.lua_abi_encode_call(ctx.co.L, call_index, &buffer, &message, message.len) == 0)
-        return ctx.diag.fail("{s}", .{std.mem.sliceTo(&message, 0)});
-    defer c.abi_buffer_free(&buffer);
-    if (buffer.len == 0) return &.{};
-    return ctx.scratch.dupe(u8, buffer.data[0..buffer.len]);
+    return lua_abi.encodeCall(ctx.co, call_index, ctx.scratch, ctx.diag);
 }
 
 fn signTransaction(ctx: Ctx, tx: *const c.eip_1559_tx, key: *const eth.PrivateKey) Error![]const u8 {
