@@ -57,9 +57,14 @@ test, with `APP` set to the built target. CTest does not build
 ctest --test-dir build
 ```
 
+CI runs the same suite on Linux for every pull request and every push to
+`master`, together with `shellcheck` on the test scripts and `ruby -wc` on the
+mock node. See `.github/workflows/tests.yml`.
+
 | Variable | Default | Effect |
 |---|---|---|
 | `APP` | build the presets, then use `build/evmxt` | Absolute path of the executable to test. A relative path is rejected. |
+| `VCPKG_ROOT` | none | Path to vcpkg. The presets read the toolchain from it, so it is required when `APP` is not set. |
 | `TMPDIR` | `/tmp` | Where the run directory is created. It is deleted when the run ends. |
 
 A passing run prints each case and command, then one line per file:

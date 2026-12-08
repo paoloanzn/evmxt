@@ -5,8 +5,8 @@ set -eu
 export LC_ALL=C
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
-test_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
-ROOT_DIR=$(CDPATH= cd -- "$test_dir/.." && pwd -P)
+test_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
+ROOT_DIR=$(CDPATH='' cd -- "$test_dir/.." && pwd -P)
 
 # Build with the project presets unless APP names an already built kernel.
 # Cases load lua-lib from the checkout, so its native bindings must be built too.
@@ -18,10 +18,11 @@ if [ -z "${APP:-}" ]; then
     APP=$ROOT_DIR/build/evmxt
 fi
 case $APP in /*) ;; *) die 'Set APP to the absolute path of the executable under test.' ;; esac
-[ -f "$APP" ] && [ -x "$APP" ] || die "Not an executable: $APP"
+if [ ! -f "$APP" ] || [ ! -x "$APP" ]; then die "Not an executable: $APP"; fi
 [ -f "$ROOT_DIR/lua-lib/c-bindings/bindings.so" ] ||
     die 'Missing lua-lib/c-bindings/bindings.so: build the c-bindings preset.'
 command -v ruby > /dev/null || die 'ruby is required for tests/mock-rpc.rb.'
+# shellcheck disable=SC2034 # Used by the sourced case files.
 MOCK_RPC=$test_dir/mock-rpc.rb
 
 case $# in
@@ -34,7 +35,7 @@ case $# in
 esac
 [ -f "$1" ] || die "No numbered test file matched: $1"
 
-tmp_parent=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
+tmp_parent=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
 run_dir=$(mktemp -d "$tmp_parent/blackbox.XXXXXXXX")
 readonly run_dir
 trap 'rm -rf "$run_dir"' 0
@@ -83,6 +84,7 @@ for test_file do
         cp -R "$ROOT_DIR/lua-lib" lua-lib
         printf 'global_config = { rpc_url = os.getenv("RPC_URL") }\n' > config.lua
         cases_run=0
+        # shellcheck source=/dev/null # Case files are linted on their own.
         . "$test_file"
         [ "$cases_run" -gt 0 ] || die "No cases ran in $test_file"
         printf 'ok: %s (%s cases)\n' "${test_file##*/}" "$cases_run"

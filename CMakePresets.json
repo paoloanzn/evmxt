@@ -11,7 +11,7 @@
       "displayName": "Default (vcpkg)",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/build",
-      "toolchainFile": "/home/ubuntu/vcpkg/scripts/buildsystems/vcpkg.cmake"
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
     },
     {
       "name": "c-bindings",
