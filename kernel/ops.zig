@@ -304,7 +304,7 @@ fn signTransaction(ctx: Ctx, tx: *const c.eip_1559_tx, key: *const eth.PrivateKe
 }
 
 /// One RPC request; a failed request becomes `failure`.
-fn request(ctx: Ctx, method: [:0]const u8, params: anytype, comptime failure: []const u8) Error![]const u8 {
+fn request(ctx: Ctx, method: []const u8, params: anytype, comptime failure: []const u8) Error![]const u8 {
     return ctx.rpc.call(ctx.scratch, method, params) catch |err| switch (err) {
         error.ScratchFull => error.ScratchFull,
         error.RequestFailed => ctx.diag.fail(failure, .{}),

@@ -21,7 +21,7 @@ pub fn printError(io: std.Io, comptime format: []const u8, args: anytype) void {
 }
 
 /// Run program.lua; false if loading it, an operation or main fails.
-pub fn run(io: std.Io, heap: *const mem.Heap, rpc_url: [:0]const u8) bool {
+pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Environ.Map, rpc_url: [:0]const u8) bool {
     const vm = Lua.init(heap) orelse {
         printError(io, "(c) error: Failed to create Lua state", .{});
         return false;
@@ -54,7 +54,9 @@ pub fn run(io: std.Io, heap: *const mem.Heap, rpc_url: [:0]const u8) bool {
 
     var state: ops.State = .{};
     defer state.deinit();
-    var client: rpc.Client = .{ .url = rpc_url };
+    var client: rpc.Client = undefined;
+    client.init(heap, io, rpc_url, environ);
+    defer client.deinit();
     var scratch_buffer = mem.staticScratch();
     var diag: ops.Diag = .{};
 

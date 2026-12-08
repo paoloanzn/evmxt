@@ -4,7 +4,6 @@ const std = @import("std");
 const kernel_c_sources = [_][]const u8{
     "abi.c",
     "lua_abi.c",
-    "rpc.c",
     "hex.c",
     "eip_1559_tx.c",
     "rlp.c",
@@ -20,7 +19,6 @@ const c_header =
     \\#include "lua_abi.h"
     \\#include "eip_1559_tx.h"
     \\#include "eth_crypto.h"
-    \\#include "rpc.h"
     \\
 ;
 
@@ -55,8 +53,6 @@ pub fn build(b: *std.Build) void {
     kernel.addIncludePath(b.path("kernel"));
     kernel.linkLibrary(lua);
     kernel.linkLibrary(secp256k1);
-    kernel.linkSystemLibrary("libcurl", .{});
-    kernel.linkSystemLibrary("libcjson", .{});
     kernel.linkSystemLibrary("libcrypto", .{});
 
     const exe = b.addExecutable(.{ .name = "evmxt", .root_module = kernel });

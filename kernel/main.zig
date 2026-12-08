@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) u8 {
     }
     // The configuration state stays open while the runtime borrows the URL.
     const rpc_url = config.toString(-1).?;
-    return if (runtime.run(io, &heap, rpc_url)) 0 else 1;
+    return if (runtime.run(io, &heap, init.environ_map, rpc_url)) 0 else 1;
 }
 
 test {
