@@ -227,8 +227,3 @@ Conventions the existing cases follow:
 ## Limitations
 
 - **The run stops at the first failure.** It reports no later cases.
-- **Building needs vcpkg.** Without `APP`, the runner uses the CMake presets,
-  which expect vcpkg at the path set in `CMakePresets.json`. Elsewhere, build
-  the kernel another way and pass `APP`.
-- **Linux and macOS only.** The runner needs a POSIX shell, and
-  `bindings.so` builds on Linux and macOS only.
