@@ -8,14 +8,13 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 test_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
 ROOT_DIR=$(CDPATH='' cd -- "$test_dir/.." && pwd -P)
 
-# Build with the project presets unless APP names an already built kernel.
+# Build the kernel unless APP names an already built one.
 # Cases load lua-lib from the checkout, so its native bindings must be built too.
 if [ -z "${APP:-}" ]; then
-    (cd "$ROOT_DIR" &&
-        cmake --preset default >&2 && cmake --build --preset default >&2 &&
+    (cd "$ROOT_DIR" && zig build >&2 &&
         cmake --preset c-bindings >&2 && cmake --build --preset c-bindings >&2) ||
         die 'Build failed.'
-    APP=$ROOT_DIR/build/evmxt
+    APP=$ROOT_DIR/zig-out/bin/evmxt
 fi
 case $APP in /*) ;; *) die 'Set APP to the absolute path of the executable under test.' ;; esac
 if [ ! -f "$APP" ] || [ ! -x "$APP" ]; then die "Not an executable: $APP"; fi

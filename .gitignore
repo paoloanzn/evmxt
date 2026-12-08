@@ -1,3 +1,6 @@
 build/
+zig-out/
+zig-pkg/
+.zig-cache/
 .cache/
 .env

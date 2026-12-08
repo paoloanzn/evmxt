@@ -1,0 +1,23 @@
+.{
+    .name = .evmxt,
+    .version = "0.0.0",
+    .fingerprint = 0x2925eec8968b3ee1, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // Lua is the VM that runs program.lua; built from source, like vcpkg did.
+        .lua = .{
+            .url = "https://www.lua.org/ftp/lua-5.5.0.tar.gz",
+            .hash = "N-V-__8AAGuAFQAFQL34FRuOIGC9klkZq44uTTan4cUS9vas",
+        },
+        // Audited ECDSA with recoverable signatures for transaction y-parity.
+        .secp256k1 = .{
+            .url = "https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.7.1.tar.gz",
+            .hash = "N-V-__8AAO1SWwCbwhTAU7t6L3XQtTy6TzE8CiOGHjENn_rl",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "kernel",
+    },
+}

@@ -10,7 +10,8 @@ suite, what it covers, how the mock node behaves, and how to add a case.
 ## How a run works
 
 1. `tests/run.sh` resolves the kernel executable. It uses `APP` when that is
-   set; otherwise it builds the `default` and `c-bindings` presets.
+   set; otherwise it builds the kernel with `zig build` and the native
+   bindings with the `c-bindings` preset.
 2. Each numbered file (`001-boot.sh` … `005-transactions.sh`) gets a fresh
    project directory. It holds a copy of `lua-lib/` and a default
    `config.lua` that reads `RPC_URL`. All cases in a file share this
@@ -31,6 +32,7 @@ suite, what it covers, how the mock node behaves, and how to add a case.
 | POSIX `sh`, `cmp`, `diff`, `mktemp` | The runner. |
 | Ruby, standard library only | The mock node, `tests/mock-rpc.rb`. |
 | A built `evmxt` | The program under test. |
+| Zig 0.17.1 | Builds `evmxt` when `APP` is not set. |
 | `lua-lib/c-bindings/bindings.so` | `Call.compile` loads it to compute selectors. |
 
 Run every file, or one file:
@@ -49,22 +51,14 @@ To skip the build and test an executable that is already built, set `APP`:
 APP=/absolute/path/to/evmxt sh tests/run.sh
 ```
 
-After both presets are built, CTest runs the same suite as the `kernel`
-test, with `APP` set to the built target. CTest does not build
-`bindings.so`, so build the `c-bindings` preset first.
-
-```bash
-ctest --test-dir build
-```
-
 CI runs the same suite on Linux for every pull request and every push to
 `master`, together with `shellcheck` on the test scripts and `ruby -wc` on the
 mock node. See `.github/workflows/tests.yml`.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `APP` | build the presets, then use `build/evmxt` | Absolute path of the executable to test. A relative path is rejected. |
-| `VCPKG_ROOT` | none | Path to vcpkg. The presets read the toolchain from it, so it is required when `APP` is not set. |
+| `APP` | run `zig build` and the `c-bindings` preset, then use `zig-out/bin/evmxt` | Absolute path of the executable to test. A relative path is rejected. |
+| `VCPKG_ROOT` | none | Path to vcpkg. The `c-bindings` preset reads the toolchain from it, so it is required when `APP` is not set. |
 | `TMPDIR` | `/tmp` | Where the run directory is created. It is deleted when the run ends. |
 
 A passing run prints each case and command, then one line per file:
