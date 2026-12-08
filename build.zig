@@ -10,7 +10,6 @@ const kernel_c_sources = [_][]const u8{
     "rlp.c",
     "eth_crypto.c",
     "selector.c",
-    "operations.c",
 };
 
 // The C declarations the Zig kernel uses, translated into the `c` module.
@@ -18,7 +17,10 @@ const c_header =
     \\#include <lua.h>
     \\#include <lualib.h>
     \\#include <lauxlib.h>
-    \\#include "operations.h"
+    \\#include "lua_abi.h"
+    \\#include "eip_1559_tx.h"
+    \\#include "eth_crypto.h"
+    \\#include "rpc.h"
     \\
 ;
 

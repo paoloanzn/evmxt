@@ -35,6 +35,9 @@ pub fn main(init: std.process.Init) u8 {
 }
 
 test {
+    _ = @import("hex.zig");
     _ = mem;
+    _ = @import("ops.zig");
+    _ = @import("rpc.zig");
     _ = runtime;
 }
