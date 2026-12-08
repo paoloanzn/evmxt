@@ -1,0 +1,303 @@
+# Read operations: get_chain_id, get_nonce, get_balance and eth_call each send
+# one JSON-RPC request to RPC_URL and hand the validated result to main. The
+# mock node checks each request's method and params and serves the reply.
+# A failed request, an RPC error or an invalid result stops the program.
+# Expected calldata comes from eth-account's eth_abi, not from evmxt.
+
+: > no-rpc.jsonl
+KEY=0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318
+ADDRESS=0x2c7536e3605d9c16a7a3d7b1898e529396a65c23
+TOKEN=0x833589fcd6edb6e08f4c7c32d4f71b54bda02913
+
+# get_chain_id ---------------------------------------------------------------
+
+cat > program.lua <<'LUA'
+local Op = require("lua-lib.ops").Op
+return {
+    main = function()
+        local id = coroutine.yield(Op.new("get_chain_id", nil))
+        print(math.type(id), id)
+    end
+}
+LUA
+cat > rpc.jsonl <<'RPC'
+{"method":"eth_chainId","params":[],"result":"0x2105"}
+RPC
+expect_process 'T4.1: get_chain_id returns eth_chainId as a Lua integer' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+integer	8453
+STDOUT
+STDERR
+
+cat > rpc.jsonl <<'RPC'
+{"method":"eth_chainId","params":[],"error":{"code":-32000,"message":"unavailable"}}
+RPC
+expect_process 'T4.2: a JSON-RPC error from eth_chainId stops the program' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: Failed to query eth_chainId
+STDERR
+
+cat > rpc.jsonl <<'RPC'
+{"method":"eth_chainId","params":[],"http_status":500,"body":"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x1\"}"}
+RPC
+expect_process 'T4.3: an HTTP error status fails the request even with a result body' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: Failed to query eth_chainId
+STDERR
+
+cat > rpc.jsonl <<'RPC'
+{"method":"eth_chainId","params":[],"body":"not json"}
+RPC
+expect_process 'T4.4: a reply that is not JSON fails the request' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: Failed to query eth_chainId
+STDERR
+
+expect_process 'T4.5: an unreachable node fails the request' 1 \
+    env RPC_URL=http://127.0.0.1:1/ "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: Failed to query eth_chainId
+STDERR
+
+cat > rpc.jsonl <<'RPC'
+{"method":"eth_chainId","params":[],"result":"0x"}
+RPC
+expect_process 'T4.6: an empty chain ID quantity is rejected' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: Failed to decode eth_chainId
+STDERR
+
+cat > rpc.jsonl <<'RPC'
+{"method":"eth_chainId","params":[],"result":"0x8000000000000000"}
+RPC
+expect_process 'T4.7: a chain ID above the Lua integer range is rejected' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: Chain ID exceeds the Lua integer range
+STDERR
+
+cat > program.lua <<'LUA'
+return { main = function() coroutine.yield({ index = 2, data = 1 }) end }
+LUA
+expect_process 'T4.8: get_chain_id refuses a payload without a request' 1 \
+    ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: get_chain_id does not accept data
+STDERR
+
+# get_nonce ------------------------------------------------------------------
+
+cat > program.lua <<LUA
+local Op = require("lua-lib.ops").Op
+return {
+    main = function()
+        coroutine.yield(Op.new("set_wallet", "$KEY"))
+        print(coroutine.yield(Op.new("get_nonce", nil)))
+    end
+}
+LUA
+cat > rpc.jsonl <<RPC
+{"method":"eth_getTransactionCount","params":["$ADDRESS","pending"],"result":"0x07"}
+RPC
+expect_process 'T4.9: a nonce quantity with a leading zero is rejected' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: Invalid nonce returned by eth_getTransactionCount
+STDERR
+
+cat > rpc.jsonl <<RPC
+{"method":"eth_getTransactionCount","params":["$ADDRESS","pending"],"error":{"code":-32000,"message":"unavailable"}}
+RPC
+expect_process 'T4.10: a JSON-RPC error from eth_getTransactionCount stops the program' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: Failed to query eth_getTransactionCount
+STDERR
+
+# get_balance ----------------------------------------------------------------
+
+cat > program.lua <<LUA
+local Op = require("lua-lib.ops").Op
+return {
+    main = function()
+        coroutine.yield(Op.new("set_wallet", "$KEY"))
+        print(coroutine.yield(Op.new("get_balance", nil)))
+    end
+}
+LUA
+cat > rpc.jsonl <<RPC
+{"method":"eth_getBalance","params":["$ADDRESS","latest"],"result":"0xde0b6b3a7640000"}
+RPC
+expect_process 'T4.11: get_balance returns the latest wei balance quantity unchanged' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+0xde0b6b3a7640000
+STDOUT
+STDERR
+
+cat > rpc.jsonl <<RPC
+{"method":"eth_getBalance","params":["$ADDRESS","latest"],"result":"0x01"}
+RPC
+expect_process 'T4.12: a balance quantity with a leading zero is rejected' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: eth_getBalance returned an invalid balance quantity
+STDERR
+
+cat > rpc.jsonl <<RPC
+{"method":"eth_getBalance","params":["$ADDRESS","latest"],"error":{"code":-32000,"message":"unavailable"}}
+RPC
+expect_process 'T4.13: a JSON-RPC error from eth_getBalance stops the program' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: eth_getBalance RPC request failed
+STDERR
+
+cat > program.lua <<'LUA'
+local Op = require("lua-lib.ops").Op
+return { main = function() print(coroutine.yield(Op.new("get_balance", nil))) end }
+LUA
+expect_process 'T4.14: get_balance without a wallet fails without a request' 1 \
+    ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: get_balance requires an active wallet
+STDERR
+
+# eth_call -------------------------------------------------------------------
+
+cat > program.lua <<LUA
+local Call = require("lua-lib.call").Call
+local Op = require("lua-lib.ops").Op
+local balanceOf = Call.compile("balanceOf", { "address" })
+return {
+    main = function()
+        print(coroutine.yield(Op.new("eth_call", balanceOf("$ADDRESS"), "$TOKEN")))
+    end
+}
+LUA
+cat > rpc.jsonl <<RPC
+{"method":"eth_call","params":[{"to":"$TOKEN","data":"0x70a082310000000000000000000000002c7536e3605d9c16a7a3d7b1898e529396a65c23"},"latest"],"result":"0x00000000000000000000000000000000000000000000000000000000000f4240"}
+RPC
+expect_process 'T4.15: eth_call without a wallet sends no sender and returns raw result data' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+0x00000000000000000000000000000000000000000000000000000000000f4240
+STDOUT
+STDERR
+
+cat > program.lua <<LUA
+local Call = require("lua-lib.call").Call
+local Op = require("lua-lib.ops").Op
+local ping = Call.compile("ping", {})
+return {
+    main = function()
+        coroutine.yield(Op.new("set_wallet", "$KEY"))
+        print(coroutine.yield(Op.new("eth_call", ping(), "$TOKEN")))
+    end
+}
+LUA
+cat > rpc.jsonl <<RPC
+{"method":"eth_call","params":[{"to":"$TOKEN","data":"0x5c36b186","from":"$ADDRESS"},"latest"],"result":"0x"}
+RPC
+expect_process 'T4.16: eth_call sends the active wallet as sender and returns empty data as 0x' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+0x
+STDOUT
+STDERR
+
+cat > program.lua <<'LUA'
+local Call = require("lua-lib.call").Call
+local Op = require("lua-lib.ops").Op
+local complex = Call.compile("complex", { "(bool,uint256[])[]", "string", "bytes",
+    "int8", "bytes3", "address[2]", "uint256[]" })
+local call = complex({ { true, { 1, 2 } }, { false, { 3 } } }, "hello", "\xde\xad\xbe\xef",
+    -5, "abc", { "0x000000000000000000000000000000000000dEaD",
+    "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" }, {})
+return {
+    main = function()
+        print(coroutine.yield(Op.new("eth_call", call, "0x000000000000000000000000000000000000dead")))
+    end
+}
+LUA
+cat > rpc.jsonl <<'RPC'
+{"method":"eth_call","params":[{"to":"0x000000000000000000000000000000000000dead","data":"0xa6e6b4680000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000028000000000000000000000000000000000000000000000000000000000000002c0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffb6162630000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000dead000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda0291300000000000000000000000000000000000000000000000000000000000003000000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000e0000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000003000000000000000000000000000000000000000000000000000000000000000568656c6c6f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004deadbeef000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"},"latest"],"result":"0x"}
+RPC
+expect_process 'T4.17: eth_call ABI-encodes nested tuples, dynamic and fixed values' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+0x
+STDOUT
+STDERR
+
+cat > program.lua <<'LUA'
+local Call = require("lua-lib.call").Call
+local Op = require("lua-lib.ops").Op
+local ping = Call.compile("ping", {})
+return {
+    main = function()
+        print(coroutine.yield(Op.new("eth_call", ping(), "0x000000000000000000000000000000000000dead")))
+    end
+}
+LUA
+cat > rpc.jsonl <<'RPC'
+{"method":"eth_call","params":[{"to":"0x000000000000000000000000000000000000dead","data":"0x5c36b186"},"latest"],"result":"0x123"}
+RPC
+expect_process 'T4.18: eth_call result data with an odd number of digits is rejected' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: eth_call returned invalid result data
+STDERR
+
+cat > rpc.jsonl <<'RPC'
+{"method":"eth_call","params":[{"to":"0x000000000000000000000000000000000000dead","data":"0x5c36b186"},"latest"],"error":{"code":3,"message":"execution reverted"}}
+RPC
+expect_process 'T4.19: a reverted eth_call stops the program' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: eth_call RPC request failed
+STDERR
+
+cat > program.lua <<'LUA'
+local Call = require("lua-lib.call").Call
+local ping = Call.compile("ping", {})
+return { main = function() coroutine.yield({ index = 7, data = ping(), to = "0xdead" }) end }
+LUA
+expect_process 'T4.20: eth_call needs a full destination address' 1 \
+    ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: call requires Op.to: 0x followed by 40 hex digits
+STDERR
+
+cat > program.lua <<'LUA'
+local Call = require("lua-lib.call").Call
+local Op = require("lua-lib.ops").Op
+local set = Call.compile("set", { "uint8" })
+return {
+    main = function()
+        coroutine.yield(Op.new("eth_call", set(256), "0x000000000000000000000000000000000000dead"))
+    end
+}
+LUA
+expect_process 'T4.21: an argument outside its ABI type range is rejected before any request' 1 \
+    ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: argument #1: value exceeds uint8 width
+STDERR
+
+cat > program.lua <<'LUA'
+local Call = require("lua-lib.call").Call
+local Op = require("lua-lib.ops").Op
+local pair = Call.compile("pair", { "address[2]" })
+return {
+    main = function()
+        coroutine.yield(Op.new("eth_call", pair({ "0x000000000000000000000000000000000000dead" }),
+            "0x000000000000000000000000000000000000dead"))
+    end
+}
+LUA
+expect_process 'T4.22: a fixed-size array with the wrong length is rejected' 1 \
+    ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: argument #1: fixed-array length mismatch: expected 2 values
+STDERR
