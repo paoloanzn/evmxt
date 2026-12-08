@@ -37,7 +37,7 @@ target_link_libraries(evmxt PRIVATE
     OpenSSL::Crypto
 )
 
-# Black-box kernel tests (tests/TESTS.md): ctest --test-dir build
+# Kernel tests (tests/TESTS.md): ctest --test-dir build
 enable_testing()
-add_test(NAME blackbox COMMAND sh "${CMAKE_SOURCE_DIR}/tests/run.sh")
-set_tests_properties(blackbox PROPERTIES ENVIRONMENT "APP=$<TARGET_FILE:evmxt>")
+add_test(NAME kernel COMMAND sh "${CMAKE_SOURCE_DIR}/tests/run.sh")
+set_tests_properties(kernel PROPERTIES ENVIRONMENT "APP=$<TARGET_FILE:evmxt>")

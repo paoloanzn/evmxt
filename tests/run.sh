@@ -1,5 +1,5 @@
 #!/bin/sh
-# Black-box tests for the evmxt kernel. See tests/TESTS.md.
+# Tests for the evmxt kernel. See tests/TESTS.md.
 # Run all numbered files, or pass one tests/NNN-name.sh.
 set -eu
 export LC_ALL=C
@@ -36,7 +36,7 @@ esac
 [ -f "$1" ] || die "No numbered test file matched: $1"
 
 tmp_parent=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
-run_dir=$(mktemp -d "$tmp_parent/blackbox.XXXXXXXX")
+run_dir=$(mktemp -d "$tmp_parent/evmxt-tests.XXXXXXXX")
 readonly run_dir
 trap 'rm -rf "$run_dir"' 0
 trap 'exit 129' HUP

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Loopback JSON-RPC node for the black-box tests. Standard library only.
+# Loopback JSON-RPC node for the kernel tests. Standard library only.
 #
 # Usage: ruby mock-rpc.rb EXCHANGES COMMAND [ARG...]
 #

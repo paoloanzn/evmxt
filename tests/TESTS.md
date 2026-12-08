@@ -1,4 +1,4 @@
-# Kernel black-box tests
+# Kernel tests
 
 This suite tests the `evmxt` executable only through what a Lua program and
 an Ethereum node can observe: the files the kernel reads, the JSON-RPC
@@ -49,7 +49,7 @@ To skip the build and test an executable that is already built, set `APP`:
 APP=/absolute/path/to/evmxt sh tests/run.sh
 ```
 
-After both presets are built, CTest runs the same suite as the `blackbox`
+After both presets are built, CTest runs the same suite as the `kernel`
 test, with `APP` set to the built target. CTest does not build
 `bindings.so`, so build the `c-bindings` preset first.
 
