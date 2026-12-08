@@ -2,8 +2,6 @@ const std = @import("std");
 
 // The kernel C sources still being compiled while they are ported to Zig.
 const kernel_c_sources = [_][]const u8{
-    "eip_1559_tx.c",
-    "rlp.c",
     "eth_crypto.c",
     "selector.c",
 };
@@ -13,7 +11,6 @@ const c_header =
     \\#include <lua.h>
     \\#include <lualib.h>
     \\#include <lauxlib.h>
-    \\#include "eip_1559_tx.h"
     \\#include "eth_crypto.h"
     \\
 ;

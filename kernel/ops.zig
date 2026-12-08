@@ -15,6 +15,7 @@ const lua = @import("lua.zig");
 const lua_abi = @import("lua_abi.zig");
 const mem = @import("mem.zig");
 const rpc = @import("rpc.zig");
+const tx = @import("tx.zig");
 
 const Lua = lua.Lua;
 const Scratch = mem.Scratch;
@@ -106,16 +107,16 @@ fn call(ctx: Ctx) Error!void {
     const gas = state.gas orelse return ctx.diag.fail("call requires gas settings", .{});
     const contract = try prepareContractCall(ctx);
 
-    var tx = std.mem.zeroes(c.eip_1559_tx);
-    tx.chain_id = chain_id;
-    tx.nonce = nonce;
-    std.mem.writeInt(u256, &tx.max_priority_fee_per_gas, gas.max_priority_fee, .big);
-    std.mem.writeInt(u256, &tx.max_fee_per_gas, gas.max_fee, .big);
-    tx.gas_limit = gas.limit;
-    tx.to = &contract.to;
-    tx.data = contract.calldata.ptr;
-    tx.data_len = contract.calldata.len;
-    const raw = try signTransaction(ctx, &tx, &wallet.key);
+    const transaction: tx.Transaction = .{
+        .chain_id = chain_id,
+        .nonce = nonce,
+        .max_priority_fee = gas.max_priority_fee,
+        .max_fee = gas.max_fee,
+        .gas_limit = gas.limit,
+        .to = contract.to,
+        .data = contract.calldata,
+    };
+    const raw = try signTransaction(ctx, &transaction, &wallet.key);
 
     const raw_hex = try hex.encodeAlloc(ctx.scratch, raw);
     const response = try request(ctx, "eth_sendRawTransaction", .{@as([]const u8, raw_hex)}, "eth_sendRawTransaction RPC request failed");
@@ -286,16 +287,14 @@ fn encodeCall(ctx: Ctx, call_index: c_int) Error![]const u8 {
     return lua_abi.encodeCall(ctx.co, call_index, ctx.scratch, ctx.diag);
 }
 
-fn signTransaction(ctx: Ctx, tx: *const c.eip_1559_tx, key: *const eth.PrivateKey) Error![]const u8 {
-    var size: usize = 0;
-    var status = c.eip_1559_tx_encode(tx, &key.bytes, null, 0, &size);
-    if (status != c.EIP_1559_NO_SPACE)
-        return ctx.diag.fail("cannot size signed transaction (status {d})", .{status});
-    const raw = try ctx.scratch.alloc(u8, size);
-    status = c.eip_1559_tx_encode(tx, &key.bytes, raw.ptr, raw.len, &size);
-    if (status != c.EIP_1559_OK)
-        return ctx.diag.fail("cannot encode signed transaction (status {d})", .{status});
-    return raw[0..size];
+fn signTransaction(ctx: Ctx, transaction: *const tx.Transaction, key: *const eth.PrivateKey) Error![]const u8 {
+    return tx.encodeSigned(ctx.scratch, transaction, key) catch |err| switch (err) {
+        error.ScratchFull => error.ScratchFull,
+        // The numbers are the status codes the C encoder reported.
+        error.PriorityFeeAboveMax => ctx.diag.fail("cannot size signed transaction (status 1)", .{}),
+        error.Overflow => ctx.diag.fail("cannot size signed transaction (status 2)", .{}),
+        error.SigningFailed => ctx.diag.fail("cannot size signed transaction (status 5)", .{}),
+    };
 }
 
 /// One RPC request; a failed request becomes `failure`.

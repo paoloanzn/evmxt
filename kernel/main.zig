@@ -40,6 +40,8 @@ test {
     _ = @import("lua_abi.zig");
     _ = mem;
     _ = @import("ops.zig");
+    _ = @import("rlp.zig");
     _ = @import("rpc.zig");
+    _ = @import("tx.zig");
     _ = runtime;
 }
