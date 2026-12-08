@@ -1,3 +1,5 @@
+#include <stdio.h>
+
 #include <lua.h>
 #include <lualib.h>
 #include <lauxlib.h>
@@ -76,31 +78,33 @@ op_eth_call:
 op_halt:
     return 1;
 op_invalid:
-    printf("(c) error: Unknown operation index\n");
+    fprintf(stderr, "(c) error: Unknown operation index\n");
     return 0;
 }
 
 #undef NEXT
 
-void start_lua_runtime(lua_runtime_ctx *ctx)
+// Return nonzero only when main runs to completion without an error.
+int start_lua_runtime(lua_runtime_ctx *ctx)
 {
+    int ok = 0;
     lua_State *L = luaL_newstate();
     if (L == NULL) {
-        printf("(c) error: Failed to create Lua state\n");
-        return;
+        fprintf(stderr, "(c) error: Failed to create Lua state\n");
+        return 0;
     }
     luaL_openlibs(L);
 
     lua_State *co = lua_newthread(L);
 
     if (luaL_loadfile(co, PROGRAM_FILEPATH)) {
-        printf("(lua) error: Error loading %s: %s\n", PROGRAM_FILEPATH, 
+        fprintf(stderr, "(lua) error: Error loading %s: %s\n", PROGRAM_FILEPATH, 
             lua_tostring(co, -1));
         goto cleanup;
     }
 
     if (lua_pcall(co, 0, 1, 0)) {
-        printf("(lua) error: Error running %s: %s\n", PROGRAM_FILEPATH, 
+        fprintf(stderr, "(lua) error: Error running %s: %s\n", PROGRAM_FILEPATH, 
             lua_tostring(co, -1));
         goto cleanup;
     }
@@ -108,7 +112,7 @@ void start_lua_runtime(lua_runtime_ctx *ctx)
     
     // '{main}' must be a table
     if (!lua_istable(co, -1)) {
-        printf("(c) error: %s must return a table\n", PROGRAM_FILEPATH);
+        fprintf(stderr, "(c) error: %s must return a table\n", PROGRAM_FILEPATH);
         goto cleanup;
     }
 
@@ -118,8 +122,8 @@ void start_lua_runtime(lua_runtime_ctx *ctx)
     // lua_stack = [main]
 
     if(!lua_isfunction(co, -1)) {
-        printf("(c) error: %s must return a table containing \
-            'main = function() ... end'\n", PROGRAM_FILEPATH);
+        fprintf(stderr, "(c) error: %s must return a table containing "
+            "'main = function() ... end'\n", PROGRAM_FILEPATH);
         goto cleanup;
     }
 
@@ -134,13 +138,13 @@ void start_lua_runtime(lua_runtime_ctx *ctx)
             // That argument must be a table of type Op, (see 
             // `lua-lib/ops.lua`).
             if (nresults != 1) { 
-                printf("(c) error: Unexpected number of \
-                    yielded values: %d\n", nresults);
+                fprintf(stderr, "(c) error: Unexpected number of "
+                    "yielded values: %d\n", nresults);
                 break;
             }
             
             if (!lua_istable(co, -1)) {
-                printf("(c) error: yielded value must be table\n");
+                fprintf(stderr, "(c) error: yielded value must be table\n");
                 break;
             }
 
@@ -148,7 +152,7 @@ void start_lua_runtime(lua_runtime_ctx *ctx)
             lua_getfield(co, -2, "data");
             // lua_stack = [yielded operation, index, data]
             if (!lua_isinteger(co, -2)) {
-                printf("(c) error: Op.index must be an integer\n");
+                fprintf(stderr, "(c) error: Op.index must be an integer\n");
                 break;
             }
 
@@ -162,9 +166,10 @@ void start_lua_runtime(lua_runtime_ctx *ctx)
             lua_pop(co, 2);
             nargs = 1;
         } else if (status == LUA_OK) {
+            ok = 1;
             break;
         } else {
-            printf("(lua) error: %s\n", lua_tostring(co, -1));
+            fprintf(stderr, "(lua) error: %s\n", lua_tostring(co, -1));
             break;
         }
 
@@ -176,5 +181,5 @@ void start_lua_runtime(lua_runtime_ctx *ctx)
 
     cleanup:
         lua_close(L);
-        return;
+        return ok;
 }

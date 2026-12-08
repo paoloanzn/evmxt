@@ -157,7 +157,7 @@ cleanup:
     lua_settop(co, top);
     if (failure) {
         free(response);
-        printf("(c) error: %s\n", failure);
+        fprintf(stderr, "(c) error: %s\n", failure);
         return 0;
     }
     lua_pushstring(co, response);
@@ -235,7 +235,7 @@ cleanup:
     lua_settop(co, top);
     if (failure) {
         free(response);
-        printf("(c) error: %s\n", failure);
+        fprintf(stderr, "(c) error: %s\n", failure);
         return 0;
     }
     lua_pushstring(co, response);
@@ -258,7 +258,7 @@ int operation_create_wallet(lua_State *co, lua_runtime_ctx *ctx)
     // lua_stack = [operation, index, data]
     (void)ctx;
     if (!lua_isnil(co, -1)) {
-        printf("(c) error: wallet_create does not accept data\n");
+        fprintf(stderr, "(c) error: wallet_create does not accept data\n");
         return 0;
     }
 
@@ -266,7 +266,7 @@ int operation_create_wallet(lua_State *co, lua_runtime_ctx *ctx)
     if (generate_eth_wallet(private_key, 
             public_key, address) != 0) {
         OPENSSL_cleanse(private_key, sizeof(private_key));
-        printf("(c) error: Failed to create wallet\n");
+        fprintf(stderr, "(c) error: Failed to create wallet\n");
         return 0;
     }
 
@@ -303,17 +303,17 @@ int operation_get_chain_id(lua_State *co, lua_runtime_ctx *ctx)
 {
     // lua_stack = [operation, index, data]
     if (!lua_isnil(co, -1)) {
-        printf("(c) error: get_chain_id does not accept data\n");
+        fprintf(stderr, "(c) error: get_chain_id does not accept data\n");
         return 0;
     }
     if (ctx == NULL || ctx->rpc_url == NULL || ctx->rpc_url[0] == '\0') {
-        printf("(c) error: get_chain_id requires an RPC URL\n");
+        fprintf(stderr, "(c) error: get_chain_id requires an RPC URL\n");
         return 0;
     }
 
     char *response = rpc_call(ctx->rpc_url, "eth_chainId", "[]");
     if (response == NULL) {
-        printf("(c) error: Failed to query eth_chainId\n");
+        fprintf(stderr, "(c) error: Failed to query eth_chainId\n");
         return 0;
     }
 
@@ -322,13 +322,13 @@ int operation_get_chain_id(lua_State *co, lua_runtime_ctx *ctx)
         -1 : hex_decode(response, bytes, sizeof(bytes));
     free(response);
     if (count <= 0) {
-        printf("(c) error: Failed to decode eth_chainId\n");
+        fprintf(stderr, "(c) error: Failed to decode eth_chainId\n");
         return 0;
     }
 
     uint64_t chain_id = bytes_to_uint64(bytes, count);
     if (chain_id > (uint64_t)LUA_MAXINTEGER) {
-        printf("(c) error: Chain ID exceeds the Lua integer range\n");
+        fprintf(stderr, "(c) error: Chain ID exceeds the Lua integer range\n");
         return 0;
     }
 
@@ -343,7 +343,7 @@ int operation_set_wallet(lua_State *co, lua_runtime_ctx *ctx)
 {
     // lua_stack = [operation, index, data]
     if (ctx == NULL || lua_type(co, -1) != LUA_TSTRING) {
-        printf("(c) error: set_wallet requires a private_key\n");
+        fprintf(stderr, "(c) error: set_wallet requires a private_key\n");
         return 0;
     }
 
@@ -357,7 +357,7 @@ int operation_set_wallet(lua_State *co, lua_runtime_ctx *ctx)
         hex_decode(key, private_key, sizeof(private_key)) != 32 ||
         derive_address(private_key, address) != 0) {
         OPENSSL_cleanse(private_key, sizeof(private_key));
-        printf("(c) error: invalid private_key or failed address derivation\n");
+        fprintf(stderr, "(c) error: invalid private_key or failed address derivation\n");
         return 0;
     }
 
@@ -374,7 +374,7 @@ int operation_get_nonce(lua_State *co, lua_runtime_ctx *ctx)
 {
     // lua_stack = [operation, index, data]
     if (ctx == NULL || !lua_isnil(co, -1)) {
-        printf("(c) error: get_nonce requires a runtime context and no data\n");
+        fprintf(stderr, "(c) error: get_nonce requires a runtime context and no data\n");
         return 0;
     }
     if (!ctx->wallet_set) {
@@ -382,7 +382,7 @@ int operation_get_nonce(lua_State *co, lua_runtime_ctx *ctx)
         return 1;
     }
     if (ctx->rpc_url == NULL || ctx->rpc_url[0] == '\0') {
-        printf("(c) error: get_nonce requires an RPC URL\n");
+        fprintf(stderr, "(c) error: get_nonce requires an RPC URL\n");
         return 0;
     }
 
@@ -394,7 +394,7 @@ int operation_get_nonce(lua_State *co, lua_runtime_ctx *ctx)
 
     char *response = rpc_call(ctx->rpc_url, "eth_getTransactionCount", params);
     if (response == NULL) {
-        printf("(c) error: Failed to query eth_getTransactionCount\n");
+        fprintf(stderr, "(c) error: Failed to query eth_getTransactionCount\n");
         return 0;
     }
 
@@ -408,13 +408,13 @@ int operation_get_nonce(lua_State *co, lua_runtime_ctx *ctx)
     free(response);
 
     if (count <= 0) {
-        printf("(c) error: Invalid nonce returned by eth_getTransactionCount\n");
+        fprintf(stderr, "(c) error: Invalid nonce returned by eth_getTransactionCount\n");
         return 0;
     }
 
     uint64_t nonce = bytes_to_uint64(bytes, (size_t)count);
     if (nonce > (uint64_t)LUA_MAXINTEGER) {
-        printf("(c) error: Nonce exceeds the Lua integer range\n");
+        fprintf(stderr, "(c) error: Nonce exceeds the Lua integer range\n");
         return 0;
     }
 
@@ -428,15 +428,15 @@ int operation_get_balance(lua_State *co, lua_runtime_ctx *ctx)
 {
     // lua_stack = [operation, index, data]
     if (!ctx || !lua_isnil(co, -1)) {
-        printf("(c) error: get_balance requires a runtime context and no data\n");
+        fprintf(stderr, "(c) error: get_balance requires a runtime context and no data\n");
         return 0;
     }
     if (!ctx->wallet_set) {
-        printf("(c) error: get_balance requires an active wallet\n");
+        fprintf(stderr, "(c) error: get_balance requires an active wallet\n");
         return 0;
     }
     if (!ctx->rpc_url || !ctx->rpc_url[0]) {
-        printf("(c) error: get_balance requires an RPC URL\n");
+        fprintf(stderr, "(c) error: get_balance requires an RPC URL\n");
         return 0;
     }
 
@@ -446,7 +446,7 @@ int operation_get_balance(lua_State *co, lua_runtime_ctx *ctx)
     snprintf(params, sizeof(params), "[\"%s\",\"latest\"]", address);
     char *response = rpc_call(ctx->rpc_url, "eth_getBalance", params);
     if (!response) {
-        printf("(c) error: eth_getBalance RPC request failed\n");
+        fprintf(stderr, "(c) error: eth_getBalance RPC request failed\n");
         return 0;
     }
 
@@ -456,7 +456,7 @@ int operation_get_balance(lua_State *co, lua_runtime_ctx *ctx)
         (length > 3 && response[2] == '0') ||
         hex_decode(response, balance, sizeof(balance)) <= 0) {
         free(response);
-        printf("(c) error: eth_getBalance returned an invalid balance quantity\n");
+        fprintf(stderr, "(c) error: eth_getBalance returned an invalid balance quantity\n");
         return 0;
     }
 
@@ -470,7 +470,7 @@ int operation_set_gas(lua_State *co, lua_runtime_ctx *ctx)
     // Lua Gas objects already contain validated settings and normalized fees.
     int top = lua_gettop(co);
     if (ctx == NULL || !lua_istable(co, top) || !lua_checkstack(co, 3)) {
-        printf("(c) error: set_gas requires a runtime context and a Gas object\n");
+        fprintf(stderr, "(c) error: set_gas requires a runtime context and a Gas object\n");
         return 0;
     }
 
@@ -491,7 +491,7 @@ int operation_set_gas(lua_State *co, lua_runtime_ctx *ctx)
     if (!lua_isinteger(co, -3) || lua_tointeger(co, -3) < 0 ||
         priority_length != 32 || maximum_length != 32) {
         lua_settop(co, top);
-        printf("(c) error: invalid Gas object storage\n");
+        fprintf(stderr, "(c) error: invalid Gas object storage\n");
         return 0;
     }
 
