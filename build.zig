@@ -2,7 +2,6 @@ const std = @import("std");
 
 // The kernel C sources still being compiled while they are ported to Zig.
 const kernel_c_sources = [_][]const u8{
-    "main.c",
     "abi.c",
     "lua_abi.c",
     "rpc.c",
@@ -11,43 +10,63 @@ const kernel_c_sources = [_][]const u8{
     "rlp.c",
     "eth_crypto.c",
     "selector.c",
-    "runtime.c",
     "operations.c",
 };
+
+// The C declarations the Zig kernel uses, translated into the `c` module.
+const c_header =
+    \\#include <lua.h>
+    \\#include <lualib.h>
+    \\#include <lauxlib.h>
+    \\#include "operations.h"
+    \\
+;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const lua = buildLua(b, target, optimize);
+    const lua_src = b.dependency("lua", .{}).path("src");
+    const lua = buildLua(b, lua_src, target, optimize);
     const secp256k1 = buildSecp256k1(b, target, optimize);
 
-    const exe = b.addExecutable(.{
-        .name = "evmxt",
-        .root_module = b.createModule(.{
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
+    const translate_c = b.addTranslateC(.{
+        .root_source_file = b.addWriteFiles().add("c.h", c_header),
+        .target = target,
+        .optimize = optimize,
     });
-    exe.root_module.addCSourceFiles(.{
+    translate_c.addIncludePath(lua_src);
+    translate_c.addIncludePath(b.path("kernel"));
+
+    const kernel = b.createModule(.{
+        .root_source_file = b.path("kernel/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "c", .module = translate_c.createModule() }},
+    });
+    kernel.addCSourceFiles(.{
         .root = b.path("kernel"),
         .files = &kernel_c_sources,
         .flags = &.{"-std=gnu11"},
     });
-    exe.root_module.addIncludePath(b.path("kernel"));
-    exe.root_module.linkLibrary(lua);
-    exe.root_module.linkLibrary(secp256k1);
-    exe.root_module.linkSystemLibrary("libcurl", .{});
-    exe.root_module.linkSystemLibrary("libcjson", .{});
-    exe.root_module.linkSystemLibrary("libcrypto", .{});
+    kernel.addIncludePath(b.path("kernel"));
+    kernel.linkLibrary(lua);
+    kernel.linkLibrary(secp256k1);
+    kernel.linkSystemLibrary("libcurl", .{});
+    kernel.linkSystemLibrary("libcjson", .{});
+    kernel.linkSystemLibrary("libcrypto", .{});
+
+    const exe = b.addExecutable(.{ .name = "evmxt", .root_module = kernel });
     b.installArtifact(exe);
+
+    const tests = b.addRunArtifact(b.addTest(.{ .root_module = kernel }));
+    b.step("test", "Run the kernel unit tests").dependOn(&tests.step);
 }
 
 // Static Lua library with the stock POSIX configuration (dlopen lets
 // program.lua require the native bindings).
-fn buildLua(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
-    const src = b.dependency("lua", .{}).path("src");
+fn buildLua(b: *std.Build, src: std.Build.LazyPath, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
     const lib = b.addLibrary(.{
         .name = "lua",
         .linkage = .static,
@@ -64,12 +83,12 @@ fn buildLua(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
     lib.root_module.addCSourceFiles(.{
         .root = src,
         .files = &.{
-            "lapi.c",    "lcode.c",   "lctype.c",   "ldebug.c",  "ldo.c",
-            "ldump.c",   "lfunc.c",   "lgc.c",      "llex.c",    "lmem.c",
-            "lobject.c", "lopcodes.c", "lparser.c", "lstate.c",  "lstring.c",
-            "ltable.c",  "ltm.c",     "lundump.c",  "lvm.c",     "lzio.c",
-            "lauxlib.c", "lbaselib.c", "lcorolib.c", "ldblib.c", "liolib.c",
-            "lmathlib.c", "loadlib.c", "loslib.c",  "lstrlib.c", "ltablib.c",
+            "lapi.c",     "lcode.c",    "lctype.c",   "ldebug.c",  "ldo.c",
+            "ldump.c",    "lfunc.c",    "lgc.c",      "llex.c",    "lmem.c",
+            "lobject.c",  "lopcodes.c", "lparser.c",  "lstate.c",  "lstring.c",
+            "ltable.c",   "ltm.c",      "lundump.c",  "lvm.c",     "lzio.c",
+            "lauxlib.c",  "lbaselib.c", "lcorolib.c", "ldblib.c",  "liolib.c",
+            "lmathlib.c", "loadlib.c",  "loslib.c",   "lstrlib.c", "ltablib.c",
             "lutf8lib.c", "linit.c",
         },
         .flags = &.{ "-std=gnu99", system },
