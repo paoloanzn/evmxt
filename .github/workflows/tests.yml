@@ -1,0 +1,62 @@
+name: tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint test scripts
+        run: shellcheck -s sh tests/*.sh
+
+      - name: Check the mock node for Ruby warnings
+        # ruby -wc exits 0 on warnings, so require its only output to be the OK line.
+        run: |
+          out=$(ruby -wc tests/mock-rpc.rb 2>&1)
+          printf '%s\n' "$out"
+          [ "$out" = "Syntax OK" ]
+
+  test:
+    runs-on: ubuntu-latest
+    env:
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system packages
+        # libsecret is linked by the Lua bindings; vcpkg builds everything else.
+        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev
+
+      - name: Use the runner's vcpkg
+        run: |
+          echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT" >> "$GITHUB_ENV"
+          mkdir -p .vcpkg-cache
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'ports/**') }}
+          restore-keys: vcpkg-${{ runner.os }}-
+
+      - name: Build the kernel
+        run: cmake --preset default && cmake --build --preset default
+
+      - name: Build the Lua bindings
+        run: cmake --preset c-bindings && cmake --build --preset c-bindings
+
+      - name: Run the tests
+        run: APP="$PWD/build/evmxt" sh tests/run.sh

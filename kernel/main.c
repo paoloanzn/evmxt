@@ -41,8 +41,9 @@ int main(void)
     ctx.rpc_url = lua_tostring(L, -1);
 
     // Keep the configuration state alive while ctx borrows its URL string.
-    start_lua_runtime(&ctx);
-    result = EXIT_SUCCESS;
+    if (start_lua_runtime(&ctx)) {
+        result = EXIT_SUCCESS;
+    }
 
 cleanup:
     lua_close(L);

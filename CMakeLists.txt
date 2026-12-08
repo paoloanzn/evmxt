@@ -36,3 +36,8 @@ target_link_libraries(evmxt PRIVATE
     cjson
     OpenSSL::Crypto
 )
+
+# Kernel tests (tests/TESTS.md): ctest --test-dir build
+enable_testing()
+add_test(NAME kernel COMMAND sh "${CMAKE_SOURCE_DIR}/tests/run.sh")
+set_tests_properties(kernel PROPERTIES ENVIRONMENT "APP=$<TARGET_FILE:evmxt>")

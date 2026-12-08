@@ -1,0 +1,234 @@
+# Kernel tests
+
+This suite tests the `evmxt` executable only through what a Lua program and
+an Ethereum node can observe: the files the kernel reads, the JSON-RPC
+requests it sends, its stdout and stderr, and its exit status. No case reads
+or links `kernel/` code, so a rewritten kernel has to pass the same cases
+without editing them. This page explains how a run works, how to run the
+suite, what it covers, how the mock node behaves, and how to add a case.
+
+## How a run works
+
+1. `tests/run.sh` resolves the kernel executable. It uses `APP` when that is
+   set; otherwise it builds the `default` and `c-bindings` presets.
+2. Each numbered file (`001-boot.sh` … `005-transactions.sh`) gets a fresh
+   project directory. It holds a copy of `lua-lib/` and a default
+   `config.lua` that reads `RPC_URL`. All cases in a file share this
+   directory, in order.
+3. A case writes `program.lua`, and when it needs a node, an exchange file
+   listing the requests it expects.
+4. `expect_process` runs the command with an empty environment, apart from
+   `PATH`, a disposable `HOME` and `TMPDIR`, `LC_ALL=C` and `TZ=UTC`. Stdin
+   is `/dev/null`.
+5. The runner compares the exit status, then stdout and stderr byte for byte,
+   against the expected values written in the case. The first mismatch stops
+   the whole run.
+
+## Running the suite
+
+| Requirement | Why |
+|---|---|
+| POSIX `sh`, `cmp`, `diff`, `mktemp` | The runner. |
+| Ruby, standard library only | The mock node, `tests/mock-rpc.rb`. |
+| A built `evmxt` | The program under test. |
+| `lua-lib/c-bindings/bindings.so` | `Call.compile` loads it to compute selectors. |
+
+Run every file, or one file:
+
+```bash
+sh tests/run.sh
+```
+
+```bash
+sh tests/run.sh tests/004-rpc-reads.sh
+```
+
+To skip the build and test an executable that is already built, set `APP`:
+
+```bash
+APP=/absolute/path/to/evmxt sh tests/run.sh
+```
+
+After both presets are built, CTest runs the same suite as the `kernel`
+test, with `APP` set to the built target. CTest does not build
+`bindings.so`, so build the `c-bindings` preset first.
+
+```bash
+ctest --test-dir build
+```
+
+CI runs the same suite on Linux for every pull request and every push to
+`master`, together with `shellcheck` on the test scripts and `ruby -wc` on the
+mock node. See `.github/workflows/tests.yml`.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `APP` | build the presets, then use `build/evmxt` | Absolute path of the executable to test. A relative path is rejected. |
+| `VCPKG_ROOT` | none | Path to vcpkg. The presets read the toolchain from it, so it is required when `APP` is not set. |
+| `TMPDIR` | `/tmp` | Where the run directory is created. It is deleted when the run ends. |
+
+A passing run prints each case and command, then one line per file:
+
+```text
+# T1.1: a program whose main returns normally exits 0 with its output
+  $ [env] [RPC_URL=http://127.0.0.1:9/unused] [/path/to/evmxt]
+...
+ok: 001-boot.sh (13 cases)
+ok: 002-protocol.sh (9 cases)
+ok: 003-wallet.sh (12 cases)
+ok: 004-rpc-reads.sh (22 cases)
+ok: 005-transactions.sh (9 cases)
+```
+
+A failing case prints each difference, then `FAIL` with the case name, and the
+runner exits 1. This is the kernel from before the exit-status fix, run
+against `002-protocol.sh`:
+
+```text
+# T2.2: yielding a value that is not a table stops the program
+  $ [ruby] [/path/to/tests/mock-rpc.rb] [no-rpc.jsonl] [/path/to/evmxt]
+  status: expected 1, got 0
+  stdout differs:
+--- .../capture/stdout.expected
++++ .../capture/stdout.actual
+@@ -1 +1,2 @@
+ before
++(c) error: yielded value must be table
+  stderr differs:
+--- .../capture/stderr.expected
++++ .../capture/stderr.actual
+@@ -1 +0,0 @@
+-(c) error: yielded value must be table
+FAIL: T2.2: yielding a value that is not a table stops the program
+```
+
+## What the suite covers
+
+The cases pin down the following contract:
+
+- **Startup:** the kernel reads `config.lua` and then `program.lua` from its
+  working directory. `config.lua` must set `global_config.rpc_url` to a
+  string. `program.lua` must return a table with a `main` function, which the
+  kernel runs.
+- **Yield protocol:** `main` yields one `Op` table (`index`, `data`, `to`) at
+  a time. The kernel performs the operation, and the result becomes the
+  return value of `coroutine.yield`.
+- **Output:** Lua's `print` writes to stdout. Every kernel error is one line
+  on stderr, prefixed with `(c) error:` for kernel checks and `(lua) error:`
+  for Lua errors. Configuration errors have no prefix.
+
+| Exit status | Meaning |
+|---|---|
+| `0` | `main` returned. |
+| `1` | Configuration, loading, a Lua error, a malformed yield or a failed operation stopped the program. |
+| `98` | The mock node received an unexpected or malformed request, or a request it expected never arrived. Only `mock-rpc.rb` uses this status. |
+
+| File | Covers | Cases |
+|---|---|---|
+| `001-boot.sh` | Configuration errors, loading `program.lua`, the shape of the returned table, errors in `main`. | 13 |
+| `002-protocol.sh` | Results flowing back into `main`, and malformed yields: a non-table, zero or two values, a bad or unknown index. | 9 |
+| `003-wallet.sh` | `wallet_create` output, `set_wallet` key validation and replacement, `get_nonce` without a wallet. | 12 |
+| `004-rpc-reads.sh` | `get_chain_id`, `get_nonce`, `get_balance` and `eth_call`: request params, result parsing, RPC and HTTP errors, ABI encoding and argument errors. | 22 |
+| `005-transactions.sh` | Signed EIP-1559 transfers, the nonce advancing, missing prerequisites, rejected sends, `set_gas` validation. | 9 |
+
+Expected calldata, addresses, signed transactions and hashes were computed
+with eth-account and eth_abi, an implementation independent of evmxt. They
+were never copied from evmxt's own output, so the cases check that ABI
+encoding and signing are correct, not merely unchanged. The comment at the top
+of each file lists the inputs used. `wallet_create` returns random keys, so
+its cases check properties instead: length and lowercase hex, two wallets
+differing, and the created key controlling the created address.
+
+## The mock node
+
+`mock-rpc.rb` stands in for an Ethereum node. It listens on `127.0.0.1` on a
+free port, runs the command with `RPC_URL` pointing at itself, and exits with
+the command's exit status.
+
+```bash
+ruby tests/mock-rpc.rb EXCHANGES COMMAND [ARG...]
+```
+
+EXCHANGES lists the requests the command must send, in order, one JSON object
+per line. Blank lines and lines starting with `#` are skipped.
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `method` | string | required | Must equal the request's `method`. |
+| `params` | any JSON | required | Must equal the request's `params`. Objects must have exactly the same keys. `"*"` matches any value. |
+| `result` | any JSON | `null` | Sent as `result`. In a string result, `$N` is replaced by the value the Nth `"*"` matched. |
+| `error` | object | none | Sent as `error`, in place of `result`. |
+| `http_status` | integer | `200` | The HTTP status of the reply. |
+| `body` | string | none | Sent verbatim as the reply body, instead of a JSON-RPC response. |
+
+```json
+{"method":"eth_chainId","params":[],"result":"0x2105"}
+{"method":"eth_getBalance","params":["0x2c75...","latest"],"error":{"code":-32000,"message":"unavailable"}}
+{"method":"eth_chainId","params":[],"http_status":500,"body":"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x1\"}"}
+{"method":"eth_call","params":[{"to":"0x...dead","data":"0x5c36b186","from":"*"},"latest"],"result":"$1"}
+```
+
+The last line replies with whatever sender the kernel sent. T3.3 uses this to
+check that a created private key controls the created address.
+
+The mock also requires every request to be a `POST` with
+`Content-Type: application/json`, and its body to be a JSON-RPC 2.0 object
+with an `id`. A JSON-RPC reply echoes that `id`. When a request breaks any of
+these rules or differs from the next exchange, the mock replies with HTTP 500.
+After the command exits, it prints the reason and exits 98:
+
+```text
+(c) error: Failed to query eth_chainId
+mock-rpc: request 1 differs:
+  expected: {"method":"eth_chainId","params":["x"]}
+  actual:   {"jsonrpc":"2.0","method":"eth_chainId","id":1,"params":[]}
+```
+
+An empty EXCHANGES file therefore asserts that the kernel sends no request at
+all. Cases that should not touch the network use `no-rpc.jsonl` for this.
+
+## Writing a case
+
+1. Add the case to the file for its area. Start a new `NNN-topic.sh` file only
+   for a new area: the runner picks up every file matching
+   `[0-9][0-9][0-9]-*.sh`.
+2. Give it the next `T<file>.<n>` ID, and a name that states the behavior,
+   not the input.
+3. Write the program, the exchanges and the expected output next to each other:
+
+```sh
+cat > program.lua <<'LUA'
+local Op = require("lua-lib.ops").Op
+return { main = function() print(coroutine.yield(Op.new("get_chain_id", nil))) end }
+LUA
+cat > rpc.jsonl <<'RPC'
+{"method":"eth_chainId","params":[],"result":"0x1"}
+RPC
+expect_process 'T4.23: get_chain_id returns mainnet as 1' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+1
+STDOUT
+STDERR
+```
+
+In `expect_process`, the arguments are the case name, the expected exit
+status and the command. The first heredoc holds the expected stdout and the
+one on file descriptor 3 the expected stderr. An empty heredoc means no output
+at all. Quote the heredoc delimiter (`<<'LUA'`) unless the text uses shell
+variables such as `$KEY`.
+
+Conventions the existing cases follow:
+
+- **Build programs with `lua-lib`.** Use `Op`, `Call` and `Gas`, the API real
+  programs use. Yield a raw table only for input that `Op.new` would reject
+  before the kernel saw it, such as an unknown index or a missing destination.
+- **Derive expected output from the promised behavior.** Take values that
+  need computing from an independent tool, and note their inputs in the file.
+- **Fix the contract before the expectation.** When a case fails, decide
+  whether the contract changed before you edit the expected output.
+- **Restore shared files.** Cases in one file share the project directory. A
+  case that replaces `config.lua` must restore it before the next case.
+
+## Limitations
+
+- **The run stops at the first failure.** It reports no later cases.

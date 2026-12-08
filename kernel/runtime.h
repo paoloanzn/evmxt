@@ -20,6 +20,7 @@ typedef struct {
     const char *rpc_url;
 } lua_runtime_ctx;
 
-void start_lua_runtime(lua_runtime_ctx *ctx);
+// Run program.lua; return 0 if loading it, an operation or main fails.
+int start_lua_runtime(lua_runtime_ctx *ctx);
 
 #endif /* RUNTIME_H */
