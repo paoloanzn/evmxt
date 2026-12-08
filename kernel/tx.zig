@@ -2,12 +2,10 @@
 //! signed encoding sent with eth_sendRawTransaction.
 
 const std = @import("std");
-const c = @import("c");
+const crypto = @import("crypto.zig");
 const eth = @import("eth.zig");
 const rlp = @import("rlp.zig");
 const Scratch = @import("mem.zig").Scratch;
-
-const Keccak256 = std.crypto.hash.sha3.Keccak256;
 
 /// The byte before the RLP list that marks an EIP-1559 transaction.
 const transaction_type = 0x02;
@@ -45,7 +43,7 @@ pub const Error = error{
 
 /// 0x02 followed by the RLP of the signed transaction, in scratch. The
 /// signature covers the same bytes with only the first nine fields.
-pub fn encodeSigned(s: Scratch, tx: *const Transaction, key: *const eth.PrivateKey) Error![]u8 {
+pub fn encodeSigned(s: Scratch, secp: crypto.Secp256k1, tx: *const Transaction, key: *const eth.PrivateKey) Error![]u8 {
     if (tx.max_priority_fee > tx.max_fee) return error.PriorityFeeAboveMax;
 
     var fields: [12]rlp.Item = undefined;
@@ -61,9 +59,8 @@ pub fn encodeSigned(s: Scratch, tx: *const Transaction, key: *const eth.PrivateK
         try accessList(s, tx.access_list),
     };
 
-    var hash: eth.Hash = undefined;
-    Keccak256.hash(try envelope(s, fields[0..9]), &hash, .{});
-    const signature = try sign(key, &hash);
+    const hash = crypto.keccak256(try envelope(s, fields[0..9]));
+    const signature = secp.sign(key, &hash) orelse return error.SigningFailed;
     fields[9..12].* = .{ .{ .uint = signature.y_parity }, .{ .uint = signature.r }, .{ .uint = signature.s } };
     return envelope(s, &fields);
 }
@@ -93,24 +90,6 @@ fn envelope(s: Scratch, fields: []const rlp.Item) Error![]u8 {
     return out;
 }
 
-const Signature = struct {
-    y_parity: u1,
-    r: u256,
-    s: u256,
-};
-
-fn sign(key: *const eth.PrivateKey, hash: *const eth.Hash) error{SigningFailed}!Signature {
-    var r: [32]u8 = undefined;
-    var s: [32]u8 = undefined;
-    var y_parity: c_int = 0;
-    if (c.sign_hash(&key.bytes, hash, &r, &s, &y_parity) != 0) return error.SigningFailed;
-    return .{
-        .y_parity = @intCast(y_parity),
-        .r = std.mem.readInt(u256, &r, .big),
-        .s = std.mem.readInt(u256, &s, .big),
-    };
-}
-
 test "encodes the unsigned fields in EIP-1559 order" {
     var buffer: [256]u8 = undefined;
     var scratch_buffer: @import("mem.zig").ScratchBuffer = .init(&buffer);
@@ -132,16 +111,38 @@ test "encodes the unsigned fields in EIP-1559 order" {
     try std.testing.expectEqual(2 + 1 + 21 + 1 + 33, encoded.len);
 }
 
-test "rejects a priority fee above the maximum fee" {
-    var buffer: [256]u8 = undefined;
+test "signs the transaction the C kernel signed" {
+    var buffer: [1024]u8 = undefined;
     var scratch_buffer: @import("mem.zig").ScratchBuffer = .init(&buffer);
-    const key: eth.PrivateKey = .{ .bytes = @splat(1) };
-    try std.testing.expectError(error.PriorityFeeAboveMax, encodeSigned(scratch_buffer.scratch(), &.{
-        .chain_id = 1,
-        .nonce = 0,
-        .max_priority_fee = 2,
-        .max_fee = 1,
-        .gas_limit = 21000,
-        .to = null,
-    }, &key));
+    const s = scratch_buffer.scratch();
+    const secp: crypto.Secp256k1 = .init(&@splat(7));
+    defer secp.deinit();
+
+    var key: eth.PrivateKey = .{ .bytes = undefined };
+    _ = try std.fmt.hexToBytes(&key.bytes, "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318");
+    var to: eth.Address = undefined;
+    _ = try std.fmt.hexToBytes(&to, "833589fcd6edb6e08f4c7c32d4f71b54bda02913");
+    var data: [68]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&data, "a9059cbb" ++
+        "000000000000000000000000000000000000000000000000000000000000dead" ++
+        "00000000000000000000000000000000000000000000000000000000000f4240");
+    var transaction: Transaction = .{
+        .chain_id = 0x2105,
+        .nonce = 7,
+        .max_priority_fee = 1_000_000,
+        .max_fee = 1_000_000_000,
+        .gas_limit = 150_000,
+        .to = to,
+        .data = &data,
+    };
+
+    var expected: [180]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&expected, "02f8b182210507830f4240843b9aca00830249f094833589fcd6edb6e08f4c7c32d4f71b54bda0291380" ++
+        "b844a9059cbb000000000000000000000000000000000000000000000000000000000000dead00000000000000000000000000000000" ++
+        "000000000000000000000000000f4240c080a014a64084e81f820ac50670243117e9fd982eb0d6d146e4939ca3164010f531c1a02107" ++
+        "9af7776c0f57eeda1816169c4edbed14f81ae78a28ff51aa8c9751032d3e");
+    try std.testing.expectEqualSlices(u8, &expected, try encodeSigned(s, secp, &transaction, &key));
+
+    transaction.max_priority_fee = transaction.max_fee + 1;
+    try std.testing.expectError(error.PriorityFeeAboveMax, encodeSigned(s, secp, &transaction, &key));
 }

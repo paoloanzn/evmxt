@@ -22,6 +22,15 @@ jobs:
       - name: Lint test scripts
         run: shellcheck -s sh tests/*.sh
 
+      - name: Keep the heap out of the operation code
+        # Operations only get scratch memory; see kernel/mem.zig.
+        run: |
+          if grep -n 'std\.heap' kernel/ops.zig kernel/abi.zig kernel/lua_abi.zig \
+              kernel/tx.zig kernel/rlp.zig kernel/hex.zig kernel/crypto.zig; then
+            echo "error: the files above must not use std.heap" >&2
+            exit 1
+          fi
+
       - name: Check the mock node for Ruby warnings
         # ruby -wc exits 0 on warnings, so require its only output to be the OK line.
         run: |
@@ -37,11 +46,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install system packages
-        # libsecret is linked by the Lua bindings. curl, cJSON and OpenSSL are
-        # linked by the kernel's remaining C modules while they move to Zig.
+        # libsecret is linked by the Lua bindings.
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev libcurl4-openssl-dev libcjson-dev libssl-dev
+          sudo apt-get install -y libsecret-1-dev
 
       - name: Install Zig
         run: |
@@ -71,6 +79,9 @@ jobs:
 
       - name: Build the kernel
         run: zig build
+
+      - name: Run the kernel unit tests
+        run: zig build test --summary all
 
       - name: Build the Lua bindings
         run: cmake --preset c-bindings && cmake --build --preset c-bindings

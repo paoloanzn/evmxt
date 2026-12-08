@@ -3,6 +3,7 @@
 //! response is passed back to Lua as the result of `coroutine.yield`.
 
 const std = @import("std");
+const crypto = @import("crypto.zig");
 const lua = @import("lua.zig");
 const mem = @import("mem.zig");
 const ops = @import("ops.zig");
@@ -59,6 +60,10 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
     defer client.deinit();
     var scratch_buffer = mem.staticScratch();
     var diag: ops.Diag = .{};
+    var seed: [32]u8 = undefined;
+    io.random(&seed);
+    const secp: crypto.Secp256k1 = .init(&seed);
+    defer secp.deinit();
 
     // Resume main until it returns or fails. Each yield must be one Op table.
     var nargs: c_int = 0;
@@ -90,6 +95,8 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
                 defer scratch_buffer.reset();
                 ops.run(op, .{
                     .co = co,
+                    .io = io,
+                    .secp = secp,
                     .state = &state,
                     .rpc = &client,
                     .scratch = scratch_buffer.scratch(),

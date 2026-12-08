@@ -8,7 +8,7 @@
 //! Handlers use the stack and Scratch only: Ctx has no Heap on purpose.
 
 const std = @import("std");
-const c = @import("c");
+const crypto = @import("crypto.zig");
 const eth = @import("eth.zig");
 const hex = @import("hex.zig");
 const lua = @import("lua.zig");
@@ -74,6 +74,8 @@ pub const Diag = struct {
 /// Everything an operation can touch.
 pub const Ctx = struct {
     co: Lua,
+    io: std.Io,
+    secp: crypto.Secp256k1,
     state: *State,
     rpc: *rpc.Client,
     scratch: Scratch,
@@ -155,12 +157,10 @@ fn walletCreate(ctx: Ctx) Error!void {
     const co = ctx.co;
     if (!co.isNil(-1)) return ctx.diag.fail("wallet_create does not accept data", .{});
 
-    var key: eth.PrivateKey = undefined;
+    var key = ctx.secp.generateKey(ctx.io) catch return ctx.diag.fail("Failed to create wallet", .{});
     defer key.wipe();
-    var public_key: [64]u8 = undefined;
-    var address: eth.Address = undefined;
-    if (c.generate_eth_wallet(&key.bytes, &public_key, &address) != 0)
-        return ctx.diag.fail("Failed to create wallet", .{});
+    const public_key = ctx.secp.publicKey(&key).?;
+    const address = crypto.address(&public_key);
 
     var key_hex = hex.encode(32, &key.bytes);
     defer std.crypto.secureZero(u8, &key_hex);
@@ -196,13 +196,12 @@ fn setWallet(ctx: Ctx) Error!void {
 
     var key: eth.PrivateKey = undefined;
     defer key.wipe();
-    var address: eth.Address = undefined;
     const decoded = if (text.len >= 2) hex.decode(text, &key.bytes) else null;
-    if (decoded == null or decoded.?.len != 32 or c.derive_address(&key.bytes, &address) != 0)
+    const public_key = (if (decoded != null and decoded.?.len == 32) ctx.secp.publicKey(&key) else null) orelse
         return ctx.diag.fail("invalid private_key or failed address derivation", .{});
 
     if (ctx.state.wallet) |*old| old.key.wipe();
-    ctx.state.wallet = .{ .key = key, .address = address };
+    ctx.state.wallet = .{ .key = key, .address = crypto.address(&public_key) };
     ctx.co.pushBoolean(true);
 }
 
@@ -288,7 +287,7 @@ fn encodeCall(ctx: Ctx, call_index: c_int) Error![]const u8 {
 }
 
 fn signTransaction(ctx: Ctx, transaction: *const tx.Transaction, key: *const eth.PrivateKey) Error![]const u8 {
-    return tx.encodeSigned(ctx.scratch, transaction, key) catch |err| switch (err) {
+    return tx.encodeSigned(ctx.scratch, ctx.secp, transaction, key) catch |err| switch (err) {
         error.ScratchFull => error.ScratchFull,
         // The numbers are the status codes the C encoder reported.
         error.PriorityFeeAboveMax => ctx.diag.fail("cannot size signed transaction (status 1)", .{}),

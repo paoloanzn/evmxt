@@ -1,17 +1,13 @@
 const std = @import("std");
 
-// The kernel C sources still being compiled while they are ported to Zig.
-const kernel_c_sources = [_][]const u8{
-    "eth_crypto.c",
-    "selector.c",
-};
-
 // The C declarations the Zig kernel uses, translated into the `c` module.
 const c_header =
     \\#include <lua.h>
     \\#include <lualib.h>
     \\#include <lauxlib.h>
-    \\#include "eth_crypto.h"
+    \\#include <secp256k1.h>
+    \\#include <secp256k1_preallocated.h>
+    \\#include <secp256k1_recovery.h>
     \\
 ;
 
@@ -21,7 +17,8 @@ pub fn build(b: *std.Build) void {
 
     const lua_src = b.dependency("lua", .{}).path("src");
     const lua = buildLua(b, lua_src, target, optimize);
-    const secp256k1 = buildSecp256k1(b, target, optimize);
+    const secp256k1_dep = b.dependency("secp256k1", .{});
+    const secp256k1 = buildSecp256k1(b, secp256k1_dep, target, optimize);
 
     const translate_c = b.addTranslateC(.{
         .root_source_file = b.addWriteFiles().add("c.h", c_header),
@@ -29,7 +26,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     translate_c.addIncludePath(lua_src);
-    translate_c.addIncludePath(b.path("kernel"));
+    translate_c.addIncludePath(secp256k1_dep.path("include"));
 
     const kernel = b.createModule(.{
         .root_source_file = b.path("kernel/main.zig"),
@@ -38,15 +35,8 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "c", .module = translate_c.createModule() }},
     });
-    kernel.addCSourceFiles(.{
-        .root = b.path("kernel"),
-        .files = &kernel_c_sources,
-        .flags = &.{"-std=gnu11"},
-    });
-    kernel.addIncludePath(b.path("kernel"));
     kernel.linkLibrary(lua);
     kernel.linkLibrary(secp256k1);
-    kernel.linkSystemLibrary("libcrypto", .{});
 
     const exe = b.addExecutable(.{ .name = "evmxt", .root_module = kernel });
     b.installArtifact(exe);
@@ -91,8 +81,7 @@ fn buildLua(b: *std.Build, src: std.Build.LazyPath, target: std.Build.ResolvedTa
 }
 
 // Static secp256k1 with the recovery module and the upstream default tables.
-fn buildSecp256k1(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
-    const dep = b.dependency("secp256k1", .{});
+fn buildSecp256k1(b: *std.Build, dep: *std.Build.Dependency, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
     const lib = b.addLibrary(.{
         .name = "secp256k1",
         .linkage = .static,

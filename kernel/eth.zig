@@ -7,6 +7,9 @@ pub const Address = [20]u8;
 pub const Hash = [32]u8;
 pub const Selector = [4]u8;
 
+/// An uncompressed secp256k1 public key without its 0x04 prefix: x then y.
+pub const PublicKey = [64]u8;
+
 /// An amount of wei, or wei per gas.
 pub const Wei = u256;
 

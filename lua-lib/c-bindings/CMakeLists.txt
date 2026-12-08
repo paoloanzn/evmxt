@@ -9,11 +9,7 @@ find_package(libsecp256k1 CONFIG REQUIRED)
 find_package(OpenSSL 3.2 REQUIRED)
 
 file(GLOB BINDING_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.c")
-add_library(bindings MODULE
-    ${BINDING_SOURCES}
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../kernel/selector.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../kernel/eth_crypto.c"
-)
+add_library(bindings MODULE ${BINDING_SOURCES})
 
 # This fixed-point helper is a hot path and benefits substantially from
 # inlining its short Newton iteration and bit-oriented setup.
@@ -23,7 +19,6 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     )
 endif()
 
-target_include_directories(bindings PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../kernel")
 target_link_libraries(bindings PRIVATE
     unofficial::lua::lua
     libsecp256k1::secp256k1
