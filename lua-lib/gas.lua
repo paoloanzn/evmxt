@@ -1,5 +1,5 @@
 --[[
-    This module prepares gas settings for the C runtime by checking the limit
+    This module prepares gas settings for the kernel by checking the limit
     and fees when a Gas object is created, then storing each fee as 32 bytes
     so the operation can copy it directly into the transaction context.
 
