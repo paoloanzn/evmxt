@@ -1,6 +1,6 @@
 --[[
     This module defines (1) the list of supported operations
-    that can be encoded in Lua and ran by the C engine, and
+    that can be encoded in Lua and ran by the kernel, and
     (2) the Op object.
 
     The Op object contains the operation's name, dispatch index, and
@@ -26,27 +26,14 @@
 ]]--
 
 local M = {}
-local Call = require("lua-lib.call").Call
-local Gas = require("lua-lib.gas").Gas
 
 -- Each definition contains { operation name, payload class/type name or nil, index }.
--- Indices are zero-based and must match runtime.c's op enum and dispatch table.
--- Add new operations with the next index and a corresponding C handler.
----@enum operation
-local operation = {
-    call = { "call", Call, 0 },
-    wallet_create = { "wallet_create", nil, 1 },
-    get_chain_id = { "get_chain_id", nil, 2 },
-    set_wallet = { "set_wallet", "string", 3 },
-    get_nonce = { "get_nonce", nil, 4 },
-    set_gas = { "set_gas", Gas, 5 },
-    get_balance = { "get_balance", nil, 6 },
-    eth_call = { "eth_call", Call, 7 }
-}
+-- `zig build` writes the table from kernel/protocol.zig: add operations there.
+local operation = require("lua-lib.protocol")
 
 ---@class Op
 ---@field type string
----@field index integer Zero-based C dispatch index.
+---@field index integer Zero-based kernel dispatch index.
 ---@field data any
 ---@field to string|nil Destination address for call operations.
 local Op = {}

@@ -1,7 +1,7 @@
 --[[
     This module defines the Call interface, which prepares the function
-    description and argument values that the C engine needs for ABI encoding,
-    while leaving value validation, encoding and transaction execution to C.
+    description and argument values that the kernel needs for ABI encoding,
+    while leaving value validation, encoding and transaction execution to it.
 
     Call.compile takes a function name and its parameter types and returns a
     reusable definition that can be prepared at program startup, so each later

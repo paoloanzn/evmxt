@@ -34,7 +34,7 @@ local Op = require("lua-lib.ops").Op
 local M = {}
 local directory = assert(debug.getinfo(1, "S").source:match("^@(.*/)"))
 local native = assert(package.loadlib(
-    directory .. "../../lua-lib/c-bindings/bindings.so",
+    directory .. "../../lua-lib/extensions/extensions.so",
     "luaopen_uniswap_v3_native"
 ))()
 

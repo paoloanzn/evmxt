@@ -1,1 +1,1 @@
-cmake --build --preset default && build/evmxt
+zig build && zig-out/bin/evmxt

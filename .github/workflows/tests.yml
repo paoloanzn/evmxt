@@ -22,6 +22,15 @@ jobs:
       - name: Lint test scripts
         run: shellcheck -s sh tests/*.sh
 
+      - name: Keep the heap out of the operation code
+        # Operations only get scratch memory; see kernel/mem.zig.
+        run: |
+          if grep -n 'std\.heap' kernel/ops.zig kernel/abi.zig kernel/lua_abi.zig \
+              kernel/tx.zig kernel/rlp.zig kernel/hex.zig kernel/crypto.zig; then
+            echo "error: the files above must not use std.heap" >&2
+            exit 1
+          fi
+
       - name: Check the mock node for Ruby warnings
         # ruby -wc exits 0 on warnings, so require its only output to be the OK line.
         run: |
@@ -30,33 +39,73 @@ jobs:
           [ "$out" = "Syntax OK" ]
 
   test:
+    # Unit tests in every optimize mode. The black-box suite runs in Debug,
+    # with every safety check, and in ReleaseFast, which has none.
+    name: test (${{ matrix.optimize }})
     runs-on: ubuntu-latest
-    env:
-      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite
+    strategy:
+      fail-fast: false
+      matrix:
+        optimize: [Debug, ReleaseSafe, ReleaseFast]
     steps:
       - uses: actions/checkout@v4
 
       - name: Install system packages
-        # libsecret is linked by the Lua bindings; vcpkg builds everything else.
-        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev
-
-      - name: Use the runner's vcpkg
+        # The wallet extension links libsecret for the Linux keychain.
         run: |
-          echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT" >> "$GITHUB_ENV"
-          mkdir -p .vcpkg-cache
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-dev
 
-      - name: Restore vcpkg binary cache
+      - name: Install Zig
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/zig.tar.xz" \
+            https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
+
+      - name: Restore Zig package cache
         uses: actions/cache@v4
         with:
-          path: .vcpkg-cache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'ports/**') }}
-          restore-keys: vcpkg-${{ runner.os }}-
+          path: ~/.cache/zig/p
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
 
-      - name: Build the kernel
-        run: cmake --preset default && cmake --build --preset default
+      - name: Build the kernel and the extensions
+        run: zig build -Doptimize=${{ matrix.optimize }}
 
-      - name: Build the Lua bindings
-        run: cmake --preset c-bindings && cmake --build --preset c-bindings
+      - name: Check that lua-lib/protocol.lua is up to date
+        # zig build writes it from kernel/protocol.zig; commit the result.
+        run: git diff --exit-code -- lua-lib/protocol.lua
 
-      - name: Run the tests
-        run: APP="$PWD/build/evmxt" sh tests/run.sh
+      - name: Run the unit tests
+        run: zig build test -Doptimize=${{ matrix.optimize }} --summary all
+
+      - name: Run the black-box tests
+        if: matrix.optimize != 'ReleaseSafe'
+        run: APP="$PWD/zig-out/bin/evmxt" sh tests/run.sh
+
+  macos:
+    # Linking the keychain frameworks needs Apple's SDK, so build on macOS.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/zig.tar.xz" \
+            https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz
+          echo "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d  $RUNNER_TEMP/zig.tar.xz" | shasum -a 256 -c
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-aarch64-macos-0.17.1" >> "$GITHUB_PATH"
+
+      - name: Restore Zig package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/zig/p
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
+
+      - name: Build the kernel and the extensions
+        run: zig build
+
+      - name: Run the unit tests
+        run: zig build test --summary all

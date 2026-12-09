@@ -2,7 +2,7 @@
     This module handles the work behind Call.compile by turning a function
     name and its ABI parameter types into a reusable description, containing
     the canonical signature, its four-byte selector and a tree of parameter
-    descriptors that the C engine can read without parsing type strings.
+    descriptors that the kernel can read without parsing type strings.
 
     The parser follows nested tuples and arrays to record each parameter's
     kind, size and whether its encoding is dynamic, while expanding aliases
@@ -23,7 +23,7 @@
 ]]--
 local M = {}
 
--- Type tags for the Lua/C boundary; distinct from abi.h's encoded value kinds.
+-- Type tags read by kernel/lua_abi.zig; distinct from abi.Value's variants.
 local ABI = {
     ADDRESS = 1, BOOL = 2, UINT = 3, INT = 4,
     FIXED_BYTES = 5, BYTES = 6, STRING = 7,
@@ -135,7 +135,7 @@ local native
 local directory = assert(debug.getinfo(1, "S").source:match("^@(.*/)"))
 local function selector(signature)
     if not native then
-        native = assert(package.loadlib(directory .. "c-bindings/bindings.so",
+        native = assert(package.loadlib(directory .. "extensions/extensions.so",
             "luaopen_compiler_native"))()
     end
     return native.selector(signature)
@@ -143,7 +143,7 @@ end
 
 -- Compile types into a value-independent descriptor tree and function selector.
 -- Arrays have element/length fields; tuples have components; bytesN has size.
--- Array lengths must fit a Lua integer. Nesting is bounded as in abi.h.
+-- Array lengths must fit a Lua integer. Nesting is bounded as in kernel/abi.zig.
 function M.compile(name, types)
     assert(type(name) == "string" and name:match("^[a-zA-Z_][a-zA-Z0-9_]*$"),
         "Invalid function name")
