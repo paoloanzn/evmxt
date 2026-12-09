@@ -11,7 +11,8 @@
 ]]--
 
 local Call = require("lua-lib.call").Call
-local Op = require("lua-lib.ops").Op
+local ops = require("lua-lib.ops")
+local Op, send_op = ops.Op, ops.send_op
 local Gas = require("lua-lib.gas").Gas
 local wallet_store = require("lua-lib.wallet")
 local tokens = require("lua-lib.tokens")
@@ -36,11 +37,6 @@ local ERC20 = require("plugins.erc_20.erc20")
         permanents funds on it.
 ]]--
 local wallet_metadata = { name = "sec" }
-
----@param op Op
-local function send_op(op)
-    return coroutine.yield(op)
-end
 
 ---@param recepient string
 ---@param token_symbol string

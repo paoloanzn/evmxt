@@ -6,7 +6,8 @@
     local UniswapV3 = require("plugins.uniswap_v3.uniswap_v3")
     local Chain = require("lua-lib.chains").BASE
     local deployment = require("plugins.uniswap_v3.deployments")[Chain]
-    local Op = require("lua-lib.ops").Op
+    local ops = require("lua-lib.ops")
+    local Op, send_op = ops.Op, ops.send_op
     local sqrtPriceLimitX96 = UniswapV3.sqrtPriceLimitX96(
         limitAmount1,
         limitAmount0
@@ -29,7 +30,8 @@
 ]]--
 
 local Call = require("lua-lib.call").Call
-local Op = require("lua-lib.ops").Op
+local ops = require("lua-lib.ops")
+local Op, send_op = ops.Op, ops.send_op
 
 local M = {}
 local directory = assert(debug.getinfo(1, "S").source:match("^@(.*/)"))
@@ -74,7 +76,7 @@ function M.quoteAmountOutMinimum(params, slippage, quoter)
     assert(type(slippage) == "number" and slippage >= 0 and slippage < 1,
         "slippage must be a fraction in [0, 1)")
     assert(quoter ~= nil, "QuoterV2 address required")
-    local result = coroutine.yield(Op.new("eth_call", quoteExactInputSingle(params), quoter))
+    local result = send_op(Op.new("eth_call", quoteExactInputSingle(params), quoter))
     assert(type(result) == "string" and #result == 258
         and result:match("^0x[0-9a-fA-F]+$"), "Invalid QuoterV2 response")
     local factor = 1000000 - math.ceil(slippage * 1000000)

@@ -133,6 +133,11 @@ pub const Lua = struct {
         return c.lua_isinteger(l.L, index) != 0;
     }
 
+    /// The two values are the same, without metamethods.
+    pub fn rawEqual(l: Lua, a: c_int, b: c_int) bool {
+        return c.lua_rawequal(l.L, a, b) != 0;
+    }
+
     pub fn toBoolean(l: Lua, index: c_int) bool {
         return c.lua_toboolean(l.L, index) != 0;
     }
@@ -227,6 +232,23 @@ pub const Lua = struct {
 
     pub fn pushFunction(l: Lua, function: c.lua_CFunction) void {
         c.lua_pushcclosure(l.L, function, 0);
+    }
+
+    /// Push a copy of the value at `index`.
+    pub fn pushValue(l: Lua, index: c_int) void {
+        c.lua_pushvalue(l.L, index);
+    }
+
+    // Registry.
+
+    /// Pop a value into the registry and return its reference.
+    pub fn ref(l: Lua) c_int {
+        return c.luaL_ref(l.L, c.LUA_REGISTRYINDEX);
+    }
+
+    /// Push the registry value `reference` names.
+    pub fn pushRef(l: Lua, reference: c_int) void {
+        _ = c.lua_rawgeti(l.L, c.LUA_REGISTRYINDEX, reference);
     }
 
     // Functions called from Lua. These raise the standard Lua errors.
