@@ -219,6 +219,12 @@ fn expectEncoding(expected_hex: []const u8, selector: ?eth.Selector, args: []con
     try std.testing.expectEqualSlices(u8, want, try encode(selector, args, &out));
 }
 
+test "Value: size" {
+    // Calls hold one Value per argument and array item, in scratch memory.
+    if (@sizeOf(usize) != 8) return error.SkipZigTest;
+    try std.testing.expectEqual(40, @sizeOf(Value));
+}
+
 test "encode: examples from the Solidity ABI specification" {
     // sam(bytes,bool,uint256[]) with ("dave", true, [1, 2, 3])
     try expectEncoding("a5643bf2" ++

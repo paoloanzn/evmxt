@@ -143,6 +143,13 @@ fn bump(
     return items[0..n];
 }
 
+test "Scratch: size" {
+    // Handles are passed by value on every hot path: one pointer each.
+    if (@sizeOf(usize) != 8) return error.SkipZigTest;
+    try std.testing.expectEqual(8, @sizeOf(Scratch));
+    try std.testing.expectEqual(8, @sizeOf(Static));
+}
+
 test "Scratch: full buffer and reuse after reset" {
     var bytes: [64]u8 align(8) = undefined;
     var owner: ScratchOwner = .initBuffer(&bytes);

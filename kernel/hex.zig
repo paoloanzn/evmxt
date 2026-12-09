@@ -50,16 +50,29 @@ pub fn decode(text: []const u8, out: []u8) ?[]u8 {
         n = 1;
     }
     while (i < body.len) : (i += 2) {
-        const high = digit(body[i]) orelse return null;
-        const low = digit(body[i + 1]) orelse return null;
+        const high = digit_values[body[i]];
+        const low = digit_values[body[i + 1]];
+        // One branch per byte: `invalid` is the only value above 15.
+        if (high | low > 15) return null;
         out[n] = high << 4 | low;
         n += 1;
     }
     return out[0..n];
 }
 
+/// The value of every byte as a hex digit, built at compile time.
+const digit_values: [256]u8 = blk: {
+    var table: [256]u8 = @splat(invalid);
+    for ("0123456789", 0..) |char, value| table[char] = value;
+    for ("abcdef", 10..) |char, value| table[char] = value;
+    for ("ABCDEF", 10..) |char, value| table[char] = value;
+    break :blk table;
+};
+const invalid = 0xff;
+
 fn digit(char: u8) ?u8 {
-    return std.fmt.charToDigit(char, 16) catch null;
+    const value = digit_values[char];
+    return if (value == invalid) null else value;
 }
 
 /// Exactly "0x" (lowercase x) followed by 2n digits, such as an address.

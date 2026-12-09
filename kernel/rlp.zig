@@ -142,6 +142,12 @@ fn expectEncoding(expected_hex: []const u8, item: Item) !void {
     try std.testing.expectEqualSlices(u8, want, try encode(&item, &out));
 }
 
+test "Item: size" {
+    // A signed transaction is a list of Items, built on the stack.
+    if (@sizeOf(usize) != 8) return error.SkipZigTest;
+    try std.testing.expectEqual(48, @sizeOf(Item));
+}
+
 test "encode: examples from the RLP specification" {
     try expectEncoding("83646f67", .{ .bytes = "dog" });
     try expectEncoding("c88363617483646f67", .{ .list = &.{ .{ .bytes = "cat" }, .{ .bytes = "dog" } } });

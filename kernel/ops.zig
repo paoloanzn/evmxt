@@ -303,3 +303,15 @@ fn request(ctx: Ctx, method: []const u8, params: anytype, comptime failure: []co
         error.RequestFailed => ctx.diag.fail(failure, .{}),
     };
 }
+
+test "Ctx: size" {
+    // Passed by value to every operation handler.
+    if (@sizeOf(usize) != 8) return error.SkipZigTest;
+    try std.testing.expectEqual(64, @sizeOf(Ctx));
+}
+
+test "State: size" {
+    // One per program and read by every operation, so it only grows on purpose.
+    if (@sizeOf(usize) != 8) return error.SkipZigTest;
+    try std.testing.expectEqual(192, @sizeOf(State));
+}
