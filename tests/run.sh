@@ -9,17 +9,15 @@ test_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
 ROOT_DIR=$(CDPATH='' cd -- "$test_dir/.." && pwd -P)
 
 # Build the kernel unless APP names an already built one.
-# Cases load lua-lib from the checkout, so its native bindings must be built too.
+# Cases load lua-lib from the checkout, so `zig build` also builds its extensions.
 if [ -z "${APP:-}" ]; then
-    (cd "$ROOT_DIR" && zig build >&2 &&
-        cmake --preset c-bindings >&2 && cmake --build --preset c-bindings >&2) ||
-        die 'Build failed.'
+    (cd "$ROOT_DIR" && zig build >&2) || die 'Build failed.'
     APP=$ROOT_DIR/zig-out/bin/evmxt
 fi
 case $APP in /*) ;; *) die 'Set APP to the absolute path of the executable under test.' ;; esac
 if [ ! -f "$APP" ] || [ ! -x "$APP" ]; then die "Not an executable: $APP"; fi
-[ -f "$ROOT_DIR/lua-lib/c-bindings/bindings.so" ] ||
-    die 'Missing lua-lib/c-bindings/bindings.so: build the c-bindings preset.'
+[ -f "$ROOT_DIR/lua-lib/extensions/extensions.so" ] ||
+    die 'Missing lua-lib/extensions/extensions.so: run zig build.'
 command -v ruby > /dev/null || die 'ruby is required for tests/mock-rpc.rb.'
 # shellcheck disable=SC2034 # Used by the sourced case files.
 MOCK_RPC=$test_dir/mock-rpc.rb

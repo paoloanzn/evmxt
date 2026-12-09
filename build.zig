@@ -28,18 +28,15 @@ pub fn build(b: *std.Build) void {
     });
     translate_c.addIncludePath(lua_src);
     translate_c.addIncludePath(secp256k1_dep.path("include"));
+    const c = translate_c.createModule();
 
-    const kernel = b.createModule(.{
-        .root_source_file = b.path("kernel/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{.{ .name = "c", .module = translate_c.createModule() }},
-    });
+    // The kernel: evmxt itself. Extensions load into it and call its Lua, so
+    // it exports the Lua API.
+    const kernel = kernelModule(b, target, optimize, c);
     kernel.linkLibrary(lua);
     kernel.linkLibrary(secp256k1);
-
     const exe = b.addExecutable(.{ .name = "evmxt", .root_module = kernel });
+    exe.rdynamic = true;
     b.installArtifact(exe);
 
     // Lua's copy of the operation table, kept in the source tree for Lua to
@@ -50,15 +47,66 @@ pub fn build(b: *std.Build) void {
     update_protocol.addBytesToSource(protocol_lua.written(), "lua-lib/protocol.lua");
     b.getInstallStep().dependOn(&update_protocol.step);
 
+    // lua-lib/extensions/extensions.so, beside the Lua that loads it. It uses
+    // the kernel's code but leaves Lua's symbols for evmxt to provide.
+    const extensions = extensionsModule(b, target, optimize, c, secp256k1);
+    const library = b.addLibrary(.{ .name = "extensions", .linkage = .dynamic, .root_module = extensions });
+    library.linker_allow_shlib_undefined = true;
+    const update_extensions = b.addUpdateSourceFiles();
+    update_extensions.addCopyFileToSource(library.getEmittedBin(), "lua-lib/extensions/extensions.so");
+    b.getInstallStep().dependOn(&update_extensions.step);
+
     // Test names start with what they cover, so a prefix such as "encode:" or
     // "Secp256k1:" selects that code's tests.
     const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name contains this text") orelse &.{};
-    const tests = b.addRunArtifact(b.addTest(.{ .root_module = kernel, .filters = test_filters }));
-    b.step("test", "Run the kernel unit tests").dependOn(&tests.step);
+    const test_step = b.step("test", "Run the kernel and extension unit tests");
+    const kernel_tests = b.addTest(.{ .root_module = kernel, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(kernel_tests).step);
+    // Extension tests run without evmxt, so they link their own Lua.
+    const extension_tests_module = extensionsModule(b, target, optimize, c, secp256k1);
+    extension_tests_module.linkLibrary(lua);
+    const extension_tests = b.addTest(.{ .name = "extensions-test", .root_module = extension_tests_module, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(extension_tests).step);
 }
 
-// Static Lua library with the stock POSIX configuration (dlopen lets
-// program.lua require the native bindings).
+fn kernelModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, c: *std.Build.Module) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("kernel/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "c", .module = c }},
+    });
+}
+
+fn extensionsModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, c: *std.Build.Module, secp256k1: *std.Build.Step.Compile) *std.Build.Module {
+    const module = b.createModule(.{
+        .root_source_file = b.path("lua-lib/extensions/extensions.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .pic = true,
+        .imports = &.{
+            .{ .name = "c", .module = c },
+            // Its own instance, without Lua: the library must not link Lua.
+            .{ .name = "kernel", .module = kernelModule(b, target, optimize, c) },
+        },
+    });
+    module.linkLibrary(secp256k1);
+    // The keychains of wallet.zig.
+    switch (target.result.os.tag) {
+        .macos => {
+            module.linkFramework("Security", .{});
+            module.linkFramework("CoreFoundation", .{});
+        },
+        .linux => module.linkSystemLibrary("secret-1", .{}),
+        else => {},
+    }
+    return module;
+}
+
+// Static Lua library with the stock POSIX configuration (dlopen lets Lua code
+// load lua-lib/extensions).
 fn buildLua(b: *std.Build, src: std.Build.LazyPath, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
     const lib = b.addLibrary(.{
         .name = "lua",
@@ -92,7 +140,8 @@ fn buildLua(b: *std.Build, src: std.Build.LazyPath, target: std.Build.ResolvedTa
     return lib;
 }
 
-// Static secp256k1 with the recovery module and the upstream default tables.
+// Static secp256k1 with the recovery module and the upstream default tables,
+// position independent so that the extensions library can link it too.
 fn buildSecp256k1(b: *std.Build, dep: *std.Build.Dependency, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
     const lib = b.addLibrary(.{
         .name = "secp256k1",
@@ -101,6 +150,7 @@ fn buildSecp256k1(b: *std.Build, dep: *std.Build.Dependency, target: std.Build.R
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .pic = true,
         }),
     });
     lib.root_module.addCSourceFiles(.{

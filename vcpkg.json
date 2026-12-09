@@ -1,7 +1,0 @@
-{
-  "dependencies": [
-    "lua",
-    "secp256k1",
-    "openssl"
-  ]
-}

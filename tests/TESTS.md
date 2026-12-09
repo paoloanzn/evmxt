@@ -10,8 +10,8 @@ suite, what it covers, how the mock node behaves, and how to add a case.
 ## How a run works
 
 1. `tests/run.sh` resolves the kernel executable. It uses `APP` when that is
-   set; otherwise it builds the kernel with `zig build` and the native
-   bindings with the `c-bindings` preset.
+   set; otherwise it builds the kernel and the Lua extensions with
+   `zig build`.
 2. Each numbered file (`001-boot.sh` … `005-transactions.sh`) gets a fresh
    project directory. It holds a copy of `lua-lib/` and a default
    `config.lua` that reads `RPC_URL`. All cases in a file share this
@@ -33,7 +33,7 @@ suite, what it covers, how the mock node behaves, and how to add a case.
 | Ruby, standard library only | The mock node, `tests/mock-rpc.rb`. |
 | A built `evmxt` | The program under test. |
 | Zig 0.17.1 | Builds `evmxt` when `APP` is not set. |
-| `lua-lib/c-bindings/bindings.so` | `Call.compile` loads it to compute selectors. |
+| `lua-lib/extensions/extensions.so` | `Call.compile` loads it to compute selectors. `zig build` builds it. |
 
 Run every file, or one file:
 
@@ -57,8 +57,7 @@ mock node. See `.github/workflows/tests.yml`.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `APP` | run `zig build` and the `c-bindings` preset, then use `zig-out/bin/evmxt` | Absolute path of the executable to test. A relative path is rejected. |
-| `VCPKG_ROOT` | none | Path to vcpkg. The `c-bindings` preset reads the toolchain from it, so it is required when `APP` is not set. |
+| `APP` | run `zig build`, then use `zig-out/bin/evmxt` | Absolute path of the executable to test. A relative path is rejected. |
 | `TMPDIR` | `/tmp` | Where the run directory is created. It is deleted when the run ends. |
 
 A passing run prints each case and command, then one line per file:

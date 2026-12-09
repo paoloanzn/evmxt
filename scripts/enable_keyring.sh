@@ -10,7 +10,7 @@
 # reports a keyring error:
 #
 #   source scripts/enable_keyring.sh --unlock
-#   ./build/evmxt
+#   zig-out/bin/evmxt
 #
 # `source` is important: it runs these commands *in this terminal*, so the
 # terminal remembers where the keyring service lives.  Running

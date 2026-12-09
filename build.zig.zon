@@ -4,7 +4,7 @@
     .fingerprint = 0x2925eec8968b3ee1, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        // Lua is the VM that runs program.lua; built from source, like vcpkg did.
+        // Lua is the VM that runs program.lua; built from source.
         .lua = .{
             .url = "https://www.lua.org/ftp/lua-5.5.0.tar.gz",
             .hash = "N-V-__8AAGuAFQAFQL34FRuOIGC9klkZq44uTTan4cUS9vas",
@@ -19,5 +19,6 @@
         "build.zig",
         "build.zig.zon",
         "kernel",
+        "lua-lib/extensions",
     },
 }

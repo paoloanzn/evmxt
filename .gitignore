@@ -1,4 +1,4 @@
-build/
+lua-lib/extensions/extensions.so
 zig-out/
 zig-pkg/
 .zig-cache/

@@ -2,7 +2,7 @@
     This module handles the work behind Call.compile by turning a function
     name and its ABI parameter types into a reusable description, containing
     the canonical signature, its four-byte selector and a tree of parameter
-    descriptors that the C engine can read without parsing type strings.
+    descriptors that the kernel can read without parsing type strings.
 
     The parser follows nested tuples and arrays to record each parameter's
     kind, size and whether its encoding is dynamic, while expanding aliases
@@ -135,7 +135,7 @@ local native
 local directory = assert(debug.getinfo(1, "S").source:match("^@(.*/)"))
 local function selector(signature)
     if not native then
-        native = assert(package.loadlib(directory .. "c-bindings/bindings.so",
+        native = assert(package.loadlib(directory .. "extensions/extensions.so",
             "luaopen_compiler_native"))()
     end
     return native.selector(signature)

@@ -1,7 +1,7 @@
 --[[
     Store Ethereum wallets in the OS keychain (macOS Security or Linux
-    Secret Service). Build c-bindings/bindings.so before loading this module;
-    see c-bindings/README.md for the standalone build instructions.
+    Secret Service). Run `zig build` before loading this module: it builds
+    extensions/extensions.so (see extensions/extensions.zig).
 
     Metadata is an optional table of string keys and values. It can
     be used to search for wallets as alternative to addresses.
@@ -25,7 +25,7 @@
 -- Load the native binding beside this module.
 local directory = assert(debug.getinfo(1, "S").source:match("^@(.*/)"),
     "Cannot locate the wallet module directory")
-local open_native = assert(package.loadlib(directory .. "c-bindings/bindings.so",
+local open_native = assert(package.loadlib(directory .. "extensions/extensions.so",
     "luaopen_wallet_native"))
 local native = open_native()
 local M = {}

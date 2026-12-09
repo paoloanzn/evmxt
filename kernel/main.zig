@@ -2,9 +2,15 @@
 //! directory. Exits 0 only when program.lua's main returns without an error.
 
 const std = @import("std");
-const mem = @import("mem.zig");
 const runtime = @import("runtime.zig");
-const Lua = @import("lua.zig").Lua;
+const Lua = lua.Lua;
+
+// The kernel code lua-lib/extensions reuses, through the "kernel" module.
+pub const crypto = @import("crypto.zig");
+pub const eth = @import("eth.zig");
+pub const hex = @import("hex.zig");
+pub const lua = @import("lua.zig");
+pub const mem = @import("mem.zig");
 
 pub fn main(init: std.process.Init) u8 {
     const io = init.io;
@@ -36,8 +42,8 @@ pub fn main(init: std.process.Init) u8 {
 
 test {
     _ = @import("abi.zig");
-    _ = @import("crypto.zig");
-    _ = @import("hex.zig");
+    _ = crypto;
+    _ = hex;
     _ = @import("lua_abi.zig");
     _ = mem;
     _ = @import("ops.zig");

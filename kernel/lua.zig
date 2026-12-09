@@ -1,4 +1,5 @@
-//! A thin typed wrapper over the parts of the Lua C API the kernel uses.
+//! A thin typed wrapper over the parts of the Lua C API that the kernel and
+//! lua-lib/extensions use.
 //!
 //! Function-like C macros (lua_pop, lua_tostring, lua_pcall, ...) do not
 //! translate, so their small bodies are written out here. Calls that can raise
@@ -181,6 +182,11 @@ pub const Lua = struct {
         return @fromBackingInt(@intCast(c.lua_getglobal(l.L, name)));
     }
 
+    /// Pop a value and make it the global `name`.
+    pub fn setGlobal(l: Lua, name: [:0]const u8) void {
+        c.lua_setglobal(l.L, name);
+    }
+
     /// Table traversal: pops a key and pushes the next key and value.
     pub fn next(l: Lua, index: c_int) bool {
         return c.lua_next(l.L, index) != 0;
@@ -212,6 +218,59 @@ pub const Lua = struct {
     /// t[name] = top value, popping it, where t is at `index`.
     pub fn setField(l: Lua, index: c_int, name: [:0]const u8) void {
         c.lua_setfield(l.L, index, name);
+    }
+
+    /// t[i] = top value, popping it, without metamethods, where t is at `index`.
+    pub fn rawSetIndex(l: Lua, index: c_int, i: Integer) void {
+        c.lua_rawseti(l.L, index, i);
+    }
+
+    pub fn pushFunction(l: Lua, function: c.lua_CFunction) void {
+        c.lua_pushcclosure(l.L, function, 0);
+    }
+
+    // Functions called from Lua. These raise the standard Lua errors.
+
+    /// luaL_checkstring: argument `arg` as a string (numbers are converted).
+    pub fn checkString(l: Lua, arg: c_int) [:0]const u8 {
+        var len: usize = 0;
+        const ptr = c.luaL_checklstring(l.L, arg, &len);
+        return ptr[0..len :0];
+    }
+
+    /// luaL_checkoption: argument `arg` as the field of `E` it names. The
+    /// fields must keep their default values 0, 1, 2, ...
+    pub fn checkOption(l: Lua, arg: c_int, comptime E: type) E {
+        const names = comptime blk: {
+            const fields = std.meta.fieldNames(E);
+            var list: [fields.len + 1:null]?[*:0]const u8 = undefined;
+            for (fields, 0..) |name, i| list[i] = name;
+            list[fields.len] = null;
+            break :blk list;
+        };
+        return @fromBackingInt(@intCast(c.luaL_checkoption(l.L, arg, null, &names)));
+    }
+
+    /// luaL_checkversion: refuse a Lua with another version or number sizes.
+    pub fn checkVersion(l: Lua) void {
+        c.luaL_checkversion_(l.L, c.LUA_VERSION_NUM, c.LUAL_NUMSIZES);
+    }
+
+    /// luaL_where: push "chunkname:currentline: " for the function at
+    /// `level` of the call stack, or "" when it has no line.
+    pub fn pushWhere(l: Lua, level: c_int) void {
+        c.luaL_where(l.L, level);
+    }
+
+    /// Pop `n` values and push their concatenation.
+    pub fn concat(l: Lua, n: c_int) void {
+        c.lua_concat(l.L, n);
+    }
+
+    /// lua_error: raise the value on top of the stack.
+    pub fn raise(l: Lua) noreturn {
+        _ = c.lua_error(l.L);
+        unreachable;
     }
 };
 
