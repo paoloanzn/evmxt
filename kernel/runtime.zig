@@ -8,12 +8,12 @@
 //! - a promise waits for its Op and passes back that response.
 //!
 //! Two threads share the work. The main thread runs Lua: it copies each sent
-//! Op out of Lua (ops.copy) and puts it on the `todo` queue. The op thread
-//! runs the Ops one at a time, in send order, and puts each outcome on the
-//! `done` queue. The main thread then moves the response into Lua (ops.push).
-//! Only the op thread touches the kernel state, the RPC client and
-//! secp256k1, and only the main thread touches Lua. The queues and the two
-//! scratch rings (mem.Ring) are all they share.
+//! Op out of Lua (ops.copy) and sends it on the `requests` channel. The op
+//! thread runs the Ops one at a time, in send order, and sends each outcome
+//! on the `results` channel. The main thread then moves the response into
+//! Lua (ops.push). Only the op thread touches the kernel state, the RPC
+//! client and secp256k1, and only the main thread touches Lua. The two
+//! channels are all they share.
 //!
 //! Bad Op data stops the program when the Op is sent. A failed Op stops the
 //! op thread, so no later Op runs, and the main thread stops the program at
@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const crypto = @import("crypto.zig");
+const datastruct = @import("datastruct/main.zig");
 const lua = @import("lua.zig");
 const mem = @import("mem.zig");
 const ops = @import("ops.zig");
@@ -76,8 +77,6 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
         .secp = undefined,
         .state = .{},
         .rpc = undefined,
-        .todo = undefined,
-        .done = undefined,
         .requests = undefined,
         .results = undefined,
     };
@@ -92,15 +91,13 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
     io.random(&seed);
     executor.secp = crypto.Secp256k1.init(static, &seed) catch return staticFull(io);
     defer executor.secp.deinit();
-    executor.requests = mem.Ring.init(static, mem.request_ring_size) catch return staticFull(io);
-    executor.results = mem.Ring.init(static, mem.result_ring_size) catch return staticFull(io);
-    const todo = static.alloc(Todo, max_pending) catch return staticFull(io);
-    const done = static.alloc(Done, max_pending) catch return staticFull(io);
-    executor.todo = .init(todo);
-    executor.done = .init(done);
+    const requests = static.alloc(Requests.Item, max_pending) catch return staticFull(io);
+    const results = static.alloc(Results.Item, max_pending) catch return staticFull(io);
+    executor.requests = .init(static.alignedAlloc(u8, datastruct.Ring.alignment, mem.request_ring_size) catch return staticFull(io), requests);
+    executor.results = .init(static.alignedAlloc(u8, datastruct.Ring.alignment, mem.result_ring_size) catch return staticFull(io), results);
     // Requests and results can hold private keys.
-    defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(todo));
-    defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(done));
+    defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(requests));
+    defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(results));
 
     var op_thread = io.concurrent(Executor.loop, .{&executor}) catch {
         printError(io, "(c) error: Failed to start the op thread", .{});
@@ -146,19 +143,11 @@ fn staticFull(io: std.Io) bool {
 /// How many Ops can be sent and not yet back in Lua at once.
 const max_pending = 64;
 
-/// A copied Op, from the main thread to the op thread.
-const Todo = struct {
-    request: ops.Request,
-    /// Where the request's frame ends, for `requests.release`.
-    end: u64,
-};
+/// Copied Ops, from the main thread to the op thread.
+const Requests = datastruct.Channel(ops.Request);
 
-/// What an Op returned, from the op thread back to the main thread.
-const Done = struct {
-    outcome: ops.Error!ops.Result,
-    /// Where the outcome's frame ends, for `results.release`.
-    end: u64,
-};
+/// What each Op returned, from the op thread back to the main thread.
+const Results = datastruct.Channel(ops.Error!ops.Result);
 
 /// The op thread: the only code that runs Ops and touches the kernel state,
 /// the RPC client and secp256k1.
@@ -168,56 +157,43 @@ const Executor = struct {
     state: ops.State,
     rpc: rpc.Client,
     diag: ops.Diag = .{},
-    todo: std.Io.Queue(Todo),
-    done: std.Io.Queue(Done),
-    /// The main thread fills it with copied Ops; the op thread frees them.
-    requests: mem.Ring,
-    /// The op thread runs Ops in it; the main thread frees their results.
-    results: mem.Ring,
-    stopping: std.atomic.Value(bool) = .init(false),
+    /// The op thread frees each copied Op once it has run.
+    requests: Requests,
+    /// The op thread runs each Op in a frame of this channel; the main thread
+    /// frees it once the result is in Lua.
+    results: Results,
 
-    /// Run Ops in send order until the queue closes or an Op fails.
+    /// Run Ops in send order until the program stops or an Op fails.
     fn loop(e: *Executor) void {
-        while (e.todo.getOne(e.io)) |next| {
-            var todo = next;
-            defer todo.request.wipe();
-            if (e.stopping.load(.acquire)) return;
-            var frame = e.resultFrame() orelse return;
-            const outcome = ops.run(&todo.request, .{
+        while (e.requests.receive(e.io)) |next| {
+            var request = next;
+            defer request.value.wipe();
+            // Ops still queued when the program stops do not run.
+            if (e.requests.isClosed()) return;
+            var frame = e.results.begin(e.io) catch return;
+            const outcome = ops.run(&request.value, .{
                 .io = e.io,
                 .secp = e.secp,
                 .state = &e.state,
                 .rpc = &e.rpc,
-                .scratch = frame.scratch(),
+                .scratch = .init(&frame.bump),
                 .diag = &e.diag,
             }) catch |err| switch (err) {
-                error.ScratchFull => e.diag.fail("{t} needs more than {d} KiB of scratch memory", .{ todo.request, e.results.frame_size >> 10 }),
+                error.ScratchFull => e.diag.fail("{t} needs more than {d} KiB of scratch memory", .{ request.value, e.results.ring.frame_size >> 10 }),
                 else => |other| other,
             };
-            e.requests.release(e.io, todo.end);
-            e.done.putOne(e.io, .{ .outcome = outcome, .end = e.results.commit(&frame) }) catch return;
+            e.requests.release(e.io, &request);
+            e.results.send(e.io, &frame, outcome) catch return;
             // Nothing after a failed Op runs.
             _ = outcome catch return;
         } else |_| {}
     }
 
-    /// The next frame of the result ring, once the main thread has released
-    /// room for it; null when the program is stopping.
-    fn resultFrame(e: *Executor) ?mem.Ring.Frame {
-        while (true) {
-            const seen = e.results.releases.load(.acquire);
-            if (e.results.begin()) |frame| return frame;
-            if (e.stopping.load(.acquire)) return null;
-            e.results.waitRelease(e.io, seen) catch return null;
-        }
-    }
-
     /// Let the op thread finish the Op it is running, skip the rest, and
     /// wait for it to exit.
     fn shutdown(e: *Executor, op_thread: *std.Io.Future(void)) void {
-        e.stopping.store(true, .release);
-        e.todo.close(e.io);
-        e.results.wake(e.io);
+        e.requests.close(e.io);
+        e.results.close(e.io);
         op_thread.await(e.io);
     }
 };
@@ -295,21 +271,20 @@ const Program = struct {
         while (try p.collect(false)) {}
         // Wait for room for the copy.
         var frame = while (true) {
-            if (p.sent - p.received < max_pending) if (e.requests.begin()) |frame| break frame;
+            if (p.sent - p.received < max_pending) if (e.requests.tryBegin()) |frame| break frame;
             _ = try p.collect(true);
         };
 
         _ = co.getField(-1, "index");
         _ = co.getField(-2, "data");
         // lua_stack = [operation, index, data]
-        var request = ops.copy(op, co, frame.scratch(), &p.diag) catch |err| return switch (err) {
+        var request = ops.copy(op, co, .init(&frame.bump), &p.diag) catch |err| return switch (err) {
             error.OperationFailed => p.fail("{s}", .{p.diag.message}),
-            error.ScratchFull => p.fail("{t} needs more than {d} KiB of scratch memory", .{ op, e.requests.frame_size >> 10 }),
+            error.ScratchFull => p.fail("{t} needs more than {d} KiB of scratch memory", .{ op, e.requests.ring.frame_size >> 10 }),
         };
         co.pop(2);
         defer request.wipe();
-        e.todo.putOne(e.io, .{ .request = request, .end = e.requests.commit(&frame) }) catch
-            return p.fail("The op thread stopped", .{});
+        e.requests.send(e.io, &frame, request) catch return p.fail("The op thread stopped", .{});
         p.sent += 1;
     }
 
@@ -333,16 +308,18 @@ const Program = struct {
     fn collect(p: *Program, wait: bool) Stop!bool {
         const co = p.co;
         const e = p.executor;
-        var done: [1]Done = undefined;
-        const got = e.done.get(e.io, &done, @intFromBool(wait)) catch return p.fail("The op thread stopped", .{});
-        if (got == 0) return false;
-        var result = done[0].outcome catch return p.fail("{s}", .{e.diag.message});
+        const next: ?Results.Item = if (wait)
+            e.results.receive(e.io) catch return p.fail("The op thread stopped", .{})
+        else
+            e.results.tryReceive(e.io) catch return p.fail("The op thread stopped", .{});
+        const done = next orelse return false;
+        var result = done.value catch return p.fail("{s}", .{e.diag.message});
         p.received += 1;
         co.pushRef(p.responses);
         ops.push(co, &result);
         co.rawSetIndex(-2, p.received);
         co.pop(1);
-        e.results.release(e.io, done[0].end);
+        e.results.release(e.io, &done);
         return true;
     }
 };
