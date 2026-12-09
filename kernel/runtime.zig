@@ -15,9 +15,10 @@
 //! secp256k1, and only the main thread touches Lua. The queues and the two
 //! scratch rings (mem.Ring) are all they share.
 //!
-//! A failed Op stops the op thread, so no later Op runs, and the main thread
-//! stops the program at its next send or wait. Ops still queued when main
-//! returns run before the program ends.
+//! Bad Op data stops the program when the Op is sent. A failed Op stops the
+//! op thread, so no later Op runs, and the main thread stops the program at
+//! its next send or wait. Ops still queued when main returns run before the
+//! program ends.
 
 const std = @import("std");
 const crypto = @import("crypto.zig");
@@ -110,7 +111,6 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
     // The table of responses waiting for main, kept in the registry (see Program).
     vm.createTable(0, 0);
     var program: Program = .{ .co = co, .executor = &executor, .responses = vm.ref() };
-    for (&program.free, 0..) |*job, i| job.* = @intCast(i);
 
     // Resume main until it returns or fails. Each yield must be one table.
     var nargs: c_int = 0;
@@ -119,7 +119,7 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
         switch (co.@"resume"(nargs, &nresults)) {
             // The Ops still queued run before the program ends.
             .ok => {
-                program.collectUntil(program.sent) catch return false;
+                while (program.received < program.sent) _ = program.collect(true) catch return false;
                 return true;
             },
             .yield => {
@@ -143,7 +143,8 @@ fn staticFull(io: std.Io) bool {
     return false;
 }
 
-/// How many Ops can be sent and not yet back in Lua at once.
+/// How many Ops can be sent and not yet back in Lua at once. Ops finish in
+/// send order, so the job of the Op sent n-th is `jobs[n % job_count]`.
 const job_count = 64;
 
 /// One Op on its way through the op thread.
@@ -165,9 +166,9 @@ const Executor = struct {
     rpc: rpc.Client,
     diag: ops.Diag = .{},
     jobs: *[job_count]Job,
-    /// Job numbers, from the main thread to the op thread.
+    /// Jobs to run, from the main thread to the op thread.
     todo: std.Io.Queue(u16),
-    /// Job numbers, from the op thread back to the main thread.
+    /// Jobs that ran, from the op thread back to the main thread.
     done: std.Io.Queue(u16),
     /// The main thread fills it with copied Ops; the op thread frees them.
     requests: mem.Ring,
@@ -189,7 +190,7 @@ const Executor = struct {
                 .scratch = frame.scratch(),
                 .diag = &e.diag,
             }) catch |err| switch (err) {
-                error.ScratchFull => e.diag.fail("{t} needs more than {d} KiB of scratch memory", .{ job.request, frame.owner.fba.buffer.len >> 10 }),
+                error.ScratchFull => e.diag.fail("{t} needs more than {d} KiB of scratch memory", .{ job.request, e.results.frame_size >> 10 }),
                 else => |other| other,
             };
             job.request.wipe();
@@ -204,13 +205,11 @@ const Executor = struct {
     }
 
     /// The next frame of the result ring, once the main thread has released
-    /// room for it; null when the program is stopping. With every result in
-    /// Lua the frame is the whole ring, so an Op sent alone gets all of it.
+    /// room for it; null when the program is stopping.
     fn resultFrame(e: *Executor) ?mem.Ring.Frame {
         while (true) {
             const seen = e.results.releases.load(.acquire);
-            const size = if (e.results.empty()) e.results.buffer.len else e.results.frame_size;
-            if (e.results.begin(size)) |frame| return frame;
+            if (e.results.begin()) |frame| return frame;
             if (e.stopping.load(.acquire)) return null;
             e.results.waitRelease(e.io, seen) catch return null;
         }
@@ -239,10 +238,7 @@ const Program = struct {
     sent: lua.Integer = 0,
     /// Responses moved into Lua: promises 1 to `received`.
     received: lua.Integer = 0,
-    /// Job numbers not in use.
-    free: [job_count]u16 = undefined,
-    free_len: usize = job_count,
-    /// Why ops.copy could not read an Op's Call.
+    /// Why ops.copy refused an Op.
     diag: ops.Diag = .{},
 
     const Stop = error{Stop};
@@ -298,27 +294,23 @@ const Program = struct {
         const co = p.co;
         const e = p.executor;
         const op = try p.operation(-1);
-        // Free what finished Ops hold, and stop early if one failed.
-        try p.collectReady();
-        while (p.free_len == 0) try p.collectNext();
+        // Collect what is done, so that a failed Op stops the program here.
+        while (try p.collect(false)) {}
+        // Wait for a free job and room for the copy.
         var frame = while (true) {
-            if (e.requests.begin(e.requests.frame_size)) |frame| break frame;
-            try p.collectNext();
+            if (p.sent - p.received < job_count) if (e.requests.begin()) |frame| break frame;
+            _ = try p.collect(true);
         };
-        p.free_len -= 1;
-        const j = p.free[p.free_len];
+        const j: u16 = @intCast(@mod(p.sent, job_count));
         const job = &e.jobs[j];
 
         _ = co.getField(-1, "index");
         _ = co.getField(-2, "data");
         // lua_stack = [operation, index, data]
-        job.request = ops.copy(op, co, frame.scratch(), &p.diag);
-        if (job.request.tooLarge()) {
-            // A large Op gets the whole ring, once the Ops before it are done.
-            try p.collectUntil(p.sent);
-            frame = e.requests.begin(e.requests.buffer.len).?;
-            job.request = ops.copy(op, co, frame.scratch(), &p.diag);
-        }
+        job.request = ops.copy(op, co, frame.scratch(), &p.diag) catch |err| return switch (err) {
+            error.OperationFailed => p.fail("{s}", .{p.diag.message}),
+            error.ScratchFull => p.fail("{t} needs more than {d} KiB of scratch memory", .{ op, e.requests.frame_size >> 10 }),
+        };
         co.pop(2);
         job.request_end = e.requests.commit(&frame);
         e.todo.putOne(e.io, j) catch return p.fail("The op thread stopped", .{});
@@ -329,7 +321,7 @@ const Program = struct {
     /// the value on top of the stack. A promise resolves once.
     fn take(p: *Program, n: lua.Integer) Stop!void {
         const co = p.co;
-        try p.collectUntil(n);
+        while (p.received < n) _ = try p.collect(true);
         co.pushRef(p.responses);
         if (co.rawGetIndex(-1, n) == .nil) return p.fail("Promise already resolved", .{});
         // lua_stack = [yielded, responses, response]
@@ -339,40 +331,23 @@ const Program = struct {
         co.pop(1);
     }
 
-    /// Wait until the responses up to promise `n` are in Lua.
-    fn collectUntil(p: *Program, n: lua.Integer) Stop!void {
-        while (p.received < n) try p.collectNext();
-    }
-
-    /// Wait for the next finished job and collect it.
-    fn collectNext(p: *Program) Stop!void {
-        const e = p.executor;
-        const j = e.done.getOne(e.io) catch return p.fail("The op thread stopped", .{});
-        return p.collect(j);
-    }
-
-    /// Collect every job that has finished, without waiting.
-    fn collectReady(p: *Program) Stop!void {
-        const e = p.executor;
-        var j: [1]u16 = undefined;
-        while ((e.done.get(e.io, &j, 0) catch 0) == 1) try p.collect(j[0]);
-    }
-
-    /// Move a finished job's response into the responses table, then free
-    /// the job and its frame. A failed Op stops the program.
-    fn collect(p: *Program, j: u16) Stop!void {
+    /// Move the next finished Op's response into the responses table and
+    /// free its frame, waiting for it if `wait`. Returns false when none was
+    /// ready. A failed Op stops the program.
+    fn collect(p: *Program, wait: bool) Stop!bool {
         const co = p.co;
         const e = p.executor;
-        const job = &e.jobs[j];
+        var j: [1]u16 = undefined;
+        const got = e.done.get(e.io, &j, @intFromBool(wait)) catch return p.fail("The op thread stopped", .{});
+        if (got == 0) return false;
+        const job = &e.jobs[j[0]];
         var result = job.outcome catch return p.fail("{s}", .{e.diag.message});
         p.received += 1;
         co.pushRef(p.responses);
         ops.push(co, &result);
         co.rawSetIndex(-2, p.received);
         co.pop(1);
-        job.outcome = undefined;
         e.results.release(e.io, job.result_end);
-        p.free[p.free_len] = j;
-        p.free_len += 1;
+        return true;
     }
 };

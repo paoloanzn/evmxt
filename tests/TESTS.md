@@ -67,7 +67,7 @@ A passing run prints each case and command, then one line per file:
   $ [env] [RPC_URL=http://127.0.0.1:9/unused] [/path/to/evmxt]
 ...
 ok: 001-boot.sh (13 cases)
-ok: 002-protocol.sh (19 cases)
+ok: 002-protocol.sh (20 cases)
 ok: 003-wallet.sh (12 cases)
 ok: 004-rpc-reads.sh (22 cases)
 ok: 005-transactions.sh (9 cases)
@@ -108,9 +108,9 @@ The cases pin down the following contract:
   becomes the return value of `coroutine.yield`. `{ async = <Op> }` sends the
   operation without waiting and returns a promise, `{ promise = <n> }`, that
   `main` yields later for the result. Operations run one at a time, in send
-  order, while `main` keeps going. A failed operation stops the program at
-  `main`'s next yield, and those left when `main` returns run before the
-  program exits.
+  order, while `main` keeps going. Bad operation data stops the program when
+  the operation is sent; any other failure stops it at `main`'s next yield.
+  Operations left when `main` returns run before the program exits.
 - **Output:** Lua's `print` writes to stdout. Every kernel error is one line
   on stderr, prefixed with `(c) error:` for kernel checks and `(lua) error:`
   for Lua errors. Configuration errors have no prefix.
@@ -124,7 +124,7 @@ The cases pin down the following contract:
 | File | Covers | Cases |
 |---|---|---|
 | `001-boot.sh` | Configuration errors, loading `program.lua`, the shape of the returned table, errors in `main`. | 13 |
-| `002-protocol.sh` | Results flowing back into `main`, async sends and their promises, and malformed yields: a non-table, zero or two values, a bad or unknown index, an unknown or reused promise. | 19 |
+| `002-protocol.sh` | Results flowing back into `main`, async sends and their promises, and malformed yields: a non-table, zero or two values, a bad or unknown index, an unknown or reused promise, bad data in an async Op. | 20 |
 | `003-wallet.sh` | `wallet_create` output, `set_wallet` key validation and replacement, `get_nonce` without a wallet. | 12 |
 | `004-rpc-reads.sh` | `get_chain_id`, `get_nonce`, `get_balance` and `eth_call`: request params, result parsing, RPC and HTTP errors, ABI encoding and argument errors. | 22 |
 | `005-transactions.sh` | Signed EIP-1559 transfers, the nonce advancing, missing prerequisites, rejected sends, `set_gas` validation. | 9 |

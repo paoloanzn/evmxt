@@ -131,10 +131,9 @@ pub const ScratchOwner = struct {
 
 /// Scratch memory passed between two threads, one frame per operation. The
 /// producer fills frames in order; the consumer releases them in the same
-/// order. A frame has the size the producer asks for while it is filled,
-/// then keeps only what it used. Frames are usually `frame_size`, half the
-/// ring, so the producer waits only while unreleased frames hold more than
-/// half of it; with nothing in flight, a frame can take the whole ring.
+/// order. Every frame has `frame_size` bytes while it is filled, then keeps
+/// only what it used. A frame is half the ring, so the producer waits only
+/// while unreleased frames hold more than half of it.
 pub const Ring = struct {
     buffer: []u8,
     frame_size: usize,
@@ -164,25 +163,16 @@ pub const Ring = struct {
         return .{ .buffer = try static.alignedAlloc(u8, .@"16", size), .frame_size = size / 2 };
     }
 
-    /// Producer: start the next frame of `size` bytes, at most the whole
-    /// buffer, or return null when the consumer has to release frames first.
-    /// A frame never wraps around the buffer's end.
-    pub fn begin(r: *Ring, size: usize) ?Frame {
+    /// Producer: start the next frame, or return null when the consumer has
+    /// to release frames first. A frame never wraps around the buffer's end.
+    pub fn begin(r: *Ring) ?Frame {
         const len = r.buffer.len;
-        const tail = r.tail.load(.acquire);
         var start = r.head;
         const offset: usize = @intCast(start % len);
-        if (len - offset < size) start += len - offset;
-        // With every frame released the whole buffer is free, even the end
-        // a skip has left behind.
-        if (tail != r.head and start + size - tail > len) return null;
+        if (len - offset < r.frame_size) start += len - offset;
+        if (start + r.frame_size - r.tail.load(.acquire) > len) return null;
         const at: usize = @intCast(start % len);
-        return .{ .start = start, .owner = .initBuffer(r.buffer[at..][0..size]) };
-    }
-
-    /// Producer: whether every committed frame has been released.
-    pub fn empty(r: *Ring) bool {
-        return r.tail.load(.acquire) == r.head;
+        return .{ .start = start, .owner = .initBuffer(r.buffer[at..][0..r.frame_size]) };
     }
 
     /// Producer: close the frame, keeping what it used. Returns its end,
@@ -282,35 +272,29 @@ test "Ring: frames are freed in order and never wrap" {
     var ring: Ring = try .init(static_owner.static(), 128);
     const io = std.testing.io;
 
-    var first = ring.begin(ring.frame_size).?;
+    var first = ring.begin().?;
     _ = try first.scratch().alloc(u8, 40);
     try std.testing.expectError(error.ScratchFull, first.scratch().alloc(u8, 32));
     const first_end = ring.commit(&first);
     try std.testing.expectEqual(48, first_end);
 
     // 80 bytes are left before the end: the next frame fits.
-    var second = ring.begin(ring.frame_size).?;
+    var second = ring.begin().?;
     _ = try second.scratch().alloc(u8, 64);
     const second_end = ring.commit(&second);
     try std.testing.expectEqual(112, second_end);
 
     // 16 bytes before the end are too few, so the next frame must start at
     // offset 0, which the first frame holds until it is released.
-    try std.testing.expect(ring.begin(ring.frame_size) == null);
+    try std.testing.expect(ring.begin() == null);
     const seen = ring.releases.load(.acquire);
     ring.release(io, first_end);
     try std.testing.expect(ring.releases.load(.acquire) != seen);
     // The second frame still holds offsets 48 to 64.
-    try std.testing.expect(ring.begin(ring.frame_size) == null);
+    try std.testing.expect(ring.begin() == null);
     ring.release(io, second_end);
 
-    var third = ring.begin(ring.frame_size).?;
+    var third = ring.begin().?;
     try std.testing.expectEqual(@intFromPtr(ring.buffer.ptr), @intFromPtr((try third.scratch().alloc(u8, 1)).ptr));
     try std.testing.expectEqual(144, ring.commit(&third));
-    ring.release(io, 144);
-
-    // With every frame released, a frame can take the whole buffer.
-    var whole = ring.begin(ring.buffer.len).?;
-    _ = try whole.scratch().alloc(u8, 128);
-    try std.testing.expectEqual(384, ring.commit(&whole));
 }
