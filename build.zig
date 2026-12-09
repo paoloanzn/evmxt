@@ -1,4 +1,5 @@
 const std = @import("std");
+const protocol = @import("kernel/protocol.zig");
 
 // The C declarations the Zig kernel uses, translated into the `c` module.
 const c_header =
@@ -40,6 +41,14 @@ pub fn build(b: *std.Build) void {
 
     const exe = b.addExecutable(.{ .name = "evmxt", .root_module = kernel });
     b.installArtifact(exe);
+
+    // Lua's copy of the operation table, kept in the source tree for Lua to
+    // require. CI fails if the committed copy is out of date.
+    var protocol_lua: std.Io.Writer.Allocating = .init(b.allocator);
+    protocol.luaTable(&protocol_lua.writer) catch @panic("OOM");
+    const update_protocol = b.addUpdateSourceFiles();
+    update_protocol.addBytesToSource(protocol_lua.written(), "lua-lib/protocol.lua");
+    b.getInstallStep().dependOn(&update_protocol.step);
 
     // Test names start with what they cover, so a prefix such as "encode:" or
     // "Secp256k1:" selects that code's tests.

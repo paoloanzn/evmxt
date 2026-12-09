@@ -1,4 +1,4 @@
-//! The operations program.lua can yield (lua-lib/ops.lua).
+//! The handlers of the operations program.lua can yield (kernel/protocol.zig).
 //!
 //! A handler finds its operation on the coroutine stack as
 //! [operation, index, data]. On success it pushes exactly one response. On
@@ -20,17 +20,7 @@ const tx = @import("tx.zig");
 const Lua = lua.Lua;
 const Scratch = mem.Scratch;
 
-/// Values are the dispatch indices used by lua-lib/ops.lua.
-pub const Op = enum(u8) {
-    call = 0,
-    wallet_create = 1,
-    get_chain_id = 2,
-    set_wallet = 3,
-    get_nonce = 4,
-    set_gas = 5,
-    get_balance = 6,
-    eth_call = 7,
-};
+pub const Op = @import("protocol.zig").Op;
 
 pub const Wallet = struct {
     key: eth.PrivateKey,
