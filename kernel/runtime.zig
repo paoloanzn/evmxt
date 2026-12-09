@@ -8,8 +8,8 @@
 //! - a promise waits for its Op and passes back that response.
 //!
 //! Two threads share the work. The main thread runs Lua: it copies each sent
-//! Op out of Lua (ops.copy) and puts its job on the `todo` queue. The op
-//! thread runs the Ops one at a time, in send order, and puts each job on the
+//! Op out of Lua (ops.copy) and puts it on the `todo` queue. The op thread
+//! runs the Ops one at a time, in send order, and puts each outcome on the
 //! `done` queue. The main thread then moves the response into Lua (ops.push).
 //! Only the op thread touches the kernel state, the RPC client and
 //! secp256k1, and only the main thread touches Lua. The queues and the two
@@ -76,7 +76,6 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
         .secp = undefined,
         .state = .{},
         .rpc = undefined,
-        .jobs = undefined,
         .todo = undefined,
         .done = undefined,
         .requests = undefined,
@@ -95,12 +94,13 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
     defer executor.secp.deinit();
     executor.requests = mem.Ring.init(static, mem.request_ring_size) catch return staticFull(io);
     executor.results = mem.Ring.init(static, mem.result_ring_size) catch return staticFull(io);
-    const jobs = static.alloc(Job, job_count) catch return staticFull(io);
-    executor.jobs = jobs[0..job_count];
-    executor.todo = .init(static.alloc(u16, job_count) catch return staticFull(io));
-    executor.done = .init(static.alloc(u16, job_count) catch return staticFull(io));
+    const todo = static.alloc(Todo, max_pending) catch return staticFull(io);
+    const done = static.alloc(Done, max_pending) catch return staticFull(io);
+    executor.todo = .init(todo);
+    executor.done = .init(done);
     // Requests and results can hold private keys.
-    defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(jobs));
+    defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(todo));
+    defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(done));
 
     var op_thread = io.concurrent(Executor.loop, .{&executor}) catch {
         printError(io, "(c) error: Failed to start the op thread", .{});
@@ -143,18 +143,21 @@ fn staticFull(io: std.Io) bool {
     return false;
 }
 
-/// How many Ops can be sent and not yet back in Lua at once. Ops finish in
-/// send order, so the job of the Op sent n-th is `jobs[n % job_count]`.
-const job_count = 64;
+/// How many Ops can be sent and not yet back in Lua at once.
+const max_pending = 64;
 
-/// One Op on its way through the op thread.
-const Job = struct {
+/// A copied Op, from the main thread to the op thread.
+const Todo = struct {
     request: ops.Request,
     /// Where the request's frame ends, for `requests.release`.
-    request_end: u64,
+    end: u64,
+};
+
+/// What an Op returned, from the op thread back to the main thread.
+const Done = struct {
     outcome: ops.Error!ops.Result,
     /// Where the outcome's frame ends, for `results.release`.
-    result_end: u64,
+    end: u64,
 };
 
 /// The op thread: the only code that runs Ops and touches the kernel state,
@@ -165,24 +168,22 @@ const Executor = struct {
     state: ops.State,
     rpc: rpc.Client,
     diag: ops.Diag = .{},
-    jobs: *[job_count]Job,
-    /// Jobs to run, from the main thread to the op thread.
-    todo: std.Io.Queue(u16),
-    /// Jobs that ran, from the op thread back to the main thread.
-    done: std.Io.Queue(u16),
+    todo: std.Io.Queue(Todo),
+    done: std.Io.Queue(Done),
     /// The main thread fills it with copied Ops; the op thread frees them.
     requests: mem.Ring,
     /// The op thread runs Ops in it; the main thread frees their results.
     results: mem.Ring,
     stopping: std.atomic.Value(bool) = .init(false),
 
-    /// Run jobs in send order until the queue closes or an Op fails.
+    /// Run Ops in send order until the queue closes or an Op fails.
     fn loop(e: *Executor) void {
-        while (e.todo.getOne(e.io)) |j| {
+        while (e.todo.getOne(e.io)) |next| {
+            var todo = next;
+            defer todo.request.wipe();
             if (e.stopping.load(.acquire)) return;
-            const job = &e.jobs[j];
             var frame = e.resultFrame() orelse return;
-            job.outcome = ops.run(&job.request, .{
+            const outcome = ops.run(&todo.request, .{
                 .io = e.io,
                 .secp = e.secp,
                 .state = &e.state,
@@ -190,17 +191,13 @@ const Executor = struct {
                 .scratch = frame.scratch(),
                 .diag = &e.diag,
             }) catch |err| switch (err) {
-                error.ScratchFull => e.diag.fail("{t} needs more than {d} KiB of scratch memory", .{ job.request, e.results.frame_size >> 10 }),
+                error.ScratchFull => e.diag.fail("{t} needs more than {d} KiB of scratch memory", .{ todo.request, e.results.frame_size >> 10 }),
                 else => |other| other,
             };
-            job.request.wipe();
-            job.result_end = e.results.commit(&frame);
-            e.requests.release(e.io, job.request_end);
-            // The job is the main thread's once queued, so read it before.
-            const failed = std.meta.isError(job.outcome);
-            e.done.putOne(e.io, j) catch return;
+            e.requests.release(e.io, todo.end);
+            e.done.putOne(e.io, .{ .outcome = outcome, .end = e.results.commit(&frame) }) catch return;
             // Nothing after a failed Op runs.
-            if (failed) return;
+            _ = outcome catch return;
         } else |_| {}
     }
 
@@ -288,7 +285,7 @@ const Program = struct {
         return std.enums.fromInt(ops.Op, value) orelse p.fail("Unknown operation index", .{});
     }
 
-    /// Copy the Op table on top of the stack into a job and queue it,
+    /// Copy the Op table on top of the stack and queue it,
     /// leaving the stack as it was.
     fn send(p: *Program) Stop!void {
         const co = p.co;
@@ -296,24 +293,23 @@ const Program = struct {
         const op = try p.operation(-1);
         // Collect what is done, so that a failed Op stops the program here.
         while (try p.collect(false)) {}
-        // Wait for a free job and room for the copy.
+        // Wait for room for the copy.
         var frame = while (true) {
-            if (p.sent - p.received < job_count) if (e.requests.begin()) |frame| break frame;
+            if (p.sent - p.received < max_pending) if (e.requests.begin()) |frame| break frame;
             _ = try p.collect(true);
         };
-        const j: u16 = @intCast(@mod(p.sent, job_count));
-        const job = &e.jobs[j];
 
         _ = co.getField(-1, "index");
         _ = co.getField(-2, "data");
         // lua_stack = [operation, index, data]
-        job.request = ops.copy(op, co, frame.scratch(), &p.diag) catch |err| return switch (err) {
+        var request = ops.copy(op, co, frame.scratch(), &p.diag) catch |err| return switch (err) {
             error.OperationFailed => p.fail("{s}", .{p.diag.message}),
             error.ScratchFull => p.fail("{t} needs more than {d} KiB of scratch memory", .{ op, e.requests.frame_size >> 10 }),
         };
         co.pop(2);
-        job.request_end = e.requests.commit(&frame);
-        e.todo.putOne(e.io, j) catch return p.fail("The op thread stopped", .{});
+        defer request.wipe();
+        e.todo.putOne(e.io, .{ .request = request, .end = e.requests.commit(&frame) }) catch
+            return p.fail("The op thread stopped", .{});
         p.sent += 1;
     }
 
@@ -337,17 +333,16 @@ const Program = struct {
     fn collect(p: *Program, wait: bool) Stop!bool {
         const co = p.co;
         const e = p.executor;
-        var j: [1]u16 = undefined;
-        const got = e.done.get(e.io, &j, @intFromBool(wait)) catch return p.fail("The op thread stopped", .{});
+        var done: [1]Done = undefined;
+        const got = e.done.get(e.io, &done, @intFromBool(wait)) catch return p.fail("The op thread stopped", .{});
         if (got == 0) return false;
-        const job = &e.jobs[j[0]];
-        var result = job.outcome catch return p.fail("{s}", .{e.diag.message});
+        var result = done[0].outcome catch return p.fail("{s}", .{e.diag.message});
         p.received += 1;
         co.pushRef(p.responses);
         ops.push(co, &result);
         co.rawSetIndex(-2, p.received);
         co.pop(1);
-        e.results.release(e.io, job.result_end);
+        e.results.release(e.io, done[0].end);
         return true;
     }
 };
