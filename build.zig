@@ -41,7 +41,10 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "evmxt", .root_module = kernel });
     b.installArtifact(exe);
 
-    const tests = b.addRunArtifact(b.addTest(.{ .root_module = kernel }));
+    // Test names start with what they cover, so a prefix such as "encode:" or
+    // "Secp256k1:" selects that code's tests.
+    const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name contains this text") orelse &.{};
+    const tests = b.addRunArtifact(b.addTest(.{ .root_module = kernel, .filters = test_filters }));
     b.step("test", "Run the kernel unit tests").dependOn(&tests.step);
 }
 
