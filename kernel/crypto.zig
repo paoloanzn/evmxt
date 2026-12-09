@@ -3,6 +3,7 @@
 const std = @import("std");
 const c = @import("c");
 const eth = @import("eth.zig");
+const mem = @import("mem.zig");
 
 pub fn keccak256(data: []const u8) eth.Hash {
     var hash: eth.Hash = undefined;
@@ -21,21 +22,19 @@ pub const Signature = struct {
     s: u256,
 };
 
-/// The libsecp256k1 context that secret-key operations need. It lives in a
-/// static buffer, so making it never touches the heap. Make one per process.
+/// The libsecp256k1 context that secret-key operations need. Make one per
+/// process, at startup.
 pub const Secp256k1 = struct {
     ctx: *c.secp256k1_context,
 
     const flags = c.SECP256K1_CONTEXT_NONE;
-    /// The context takes a few hundred bytes; `init` checks the real size.
-    var memory: [1024]u8 align(16) = undefined;
 
-    /// `seed` randomizes the context, which blinds the secret-key
-    /// computations against side channels. Signatures do not depend on it.
-    pub fn init(seed: *const [32]u8) Secp256k1 {
-        if (c.secp256k1_context_preallocated_size(flags) > memory.len)
-            @panic("the secp256k1 context does not fit its static buffer");
-        const ctx = c.secp256k1_context_preallocated_create(&memory, flags).?;
+    /// The context takes a few hundred bytes of static memory, aligned as the
+    /// library requires. `seed` randomizes it, which blinds the secret-key
+    /// computations against side channels; signatures do not depend on it.
+    pub fn init(static: mem.Static, seed: *const [32]u8) mem.Static.Error!Secp256k1 {
+        const memory = try static.alignedAlloc(u8, .@"16", c.secp256k1_context_preallocated_size(flags));
+        const ctx = c.secp256k1_context_preallocated_create(memory.ptr, flags).?;
         std.debug.assert(c.secp256k1_context_randomize(ctx, seed) == 1);
         return .{ .ctx = ctx };
     }
@@ -82,7 +81,9 @@ pub const Secp256k1 = struct {
 };
 
 test "derives the address of a known key" {
-    const secp: Secp256k1 = .init(&@splat(7));
+    var region: [1024]u8 = undefined;
+    var static_owner: mem.StaticOwner = .init(&region);
+    const secp: Secp256k1 = try .init(static_owner.static(), &@splat(7));
     defer secp.deinit();
 
     var key: eth.PrivateKey = .{ .bytes = undefined };
@@ -96,7 +97,9 @@ test "derives the address of a known key" {
 }
 
 test "signatures recover to the signing key" {
-    const secp: Secp256k1 = .init(&@splat(7));
+    var region: [1024]u8 = undefined;
+    var static_owner: mem.StaticOwner = .init(&region);
+    const secp: Secp256k1 = try .init(static_owner.static(), &@splat(7));
     defer secp.deinit();
 
     const key: eth.PrivateKey = .{ .bytes = @splat(0x42) };

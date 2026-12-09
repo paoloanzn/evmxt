@@ -5,7 +5,9 @@ const std = @import("std");
 const crypto = @import("crypto.zig");
 const eth = @import("eth.zig");
 const rlp = @import("rlp.zig");
-const Scratch = @import("mem.zig").Scratch;
+const mem = @import("mem.zig");
+
+const Scratch = mem.Scratch;
 
 /// The byte before the RLP list that marks an EIP-1559 transaction.
 const transaction_type = 0x02;
@@ -92,8 +94,8 @@ fn envelope(s: Scratch, fields: []const rlp.Item) Error![]u8 {
 
 test "encodes the unsigned fields in EIP-1559 order" {
     var buffer: [256]u8 = undefined;
-    var scratch_buffer: @import("mem.zig").ScratchBuffer = .init(&buffer);
-    const s = scratch_buffer.scratch();
+    var scratch_owner: mem.ScratchOwner = .initBuffer(&buffer);
+    const s = scratch_owner.scratch();
 
     // An all-zero contract deployment on chain 1: nine fields, the last an
     // empty access list.
@@ -113,9 +115,11 @@ test "encodes the unsigned fields in EIP-1559 order" {
 
 test "signs the transaction the C kernel signed" {
     var buffer: [1024]u8 = undefined;
-    var scratch_buffer: @import("mem.zig").ScratchBuffer = .init(&buffer);
-    const s = scratch_buffer.scratch();
-    const secp: crypto.Secp256k1 = .init(&@splat(7));
+    var scratch_owner: mem.ScratchOwner = .initBuffer(&buffer);
+    const s = scratch_owner.scratch();
+    var region: [1024]u8 = undefined;
+    var static_owner: mem.StaticOwner = .init(&region);
+    const secp: crypto.Secp256k1 = try .init(static_owner.static(), &@splat(7));
     defer secp.deinit();
 
     var key: eth.PrivateKey = .{ .bytes = undefined };

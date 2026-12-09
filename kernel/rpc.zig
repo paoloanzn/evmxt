@@ -149,14 +149,10 @@ fn scanResult(s: Scratch, scanner: *std.json.Scanner) (std.json.Scanner.NextErro
 
 const testing = std.testing;
 
-fn testScratch(bytes: []u8) mem.ScratchBuffer {
-    return .init(bytes);
-}
-
 test "requests serialize as compact JSON-RPC objects" {
     var bytes: [512]u8 = undefined;
-    var buffer = testScratch(&bytes);
-    const s = buffer.scratch();
+    var scratch_owner: mem.ScratchOwner = .initBuffer(&bytes);
+    const s = scratch_owner.scratch();
     const address: [6]u8 = "0xabcd".*;
 
     try testing.expectEqualStrings(
@@ -173,8 +169,8 @@ test "requests serialize as compact JSON-RPC objects" {
 
 test "parseResult accepts what cJSON accepted" {
     var bytes: [4096]u8 = undefined;
-    var buffer = testScratch(&bytes);
-    const s = buffer.scratch();
+    var scratch_owner: mem.ScratchOwner = .initBuffer(&bytes);
+    const s = scratch_owner.scratch();
 
     try testing.expectEqualStrings("0x1", try parseResult(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x1\"}"));
     try testing.expectEqualStrings("0x1", try parseResult(s, " {\"result\":\"0x\\u0031\"} trailing"));

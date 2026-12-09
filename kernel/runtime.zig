@@ -58,11 +58,21 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
     var client: rpc.Client = undefined;
     client.init(heap, io, rpc_url, environ);
     defer client.deinit();
-    var scratch_buffer = mem.staticScratch();
     var diag: ops.Diag = .{};
+
+    // Everything sized once comes from static memory, before the first Op.
+    var static_owner: mem.StaticOwner = .init(mem.programRegion());
+    const static = static_owner.static();
+    var scratch_owner = mem.ScratchOwner.init(static, mem.scratch_size) catch {
+        printError(io, "(c) error: static memory is too small", .{});
+        return false;
+    };
     var seed: [32]u8 = undefined;
     io.random(&seed);
-    const secp: crypto.Secp256k1 = .init(&seed);
+    const secp = crypto.Secp256k1.init(static, &seed) catch {
+        printError(io, "(c) error: static memory is too small", .{});
+        return false;
+    };
     defer secp.deinit();
 
     // Resume main until it returns or fails. Each yield must be one Op table.
@@ -92,14 +102,14 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
                     return false;
                 };
                 // Scratch memory lives for one operation; Lua copied the response.
-                defer scratch_buffer.reset();
+                defer scratch_owner.reset();
                 ops.run(op, .{
                     .co = co,
                     .io = io,
                     .secp = secp,
                     .state = &state,
                     .rpc = &client,
-                    .scratch = scratch_buffer.scratch(),
+                    .scratch = scratch_owner.scratch(),
                     .diag = &diag,
                 }) catch |err| {
                     switch (err) {
