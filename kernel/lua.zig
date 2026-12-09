@@ -229,6 +229,18 @@ pub const Lua = struct {
         c.lua_pushcclosure(l.L, function, 0);
     }
 
+    // Registry.
+
+    /// Pop a value into the registry and return its reference.
+    pub fn ref(l: Lua) c_int {
+        return c.luaL_ref(l.L, c.LUA_REGISTRYINDEX);
+    }
+
+    /// Push the registry value `reference` names.
+    pub fn pushRef(l: Lua, reference: c_int) void {
+        _ = c.lua_rawgeti(l.L, c.LUA_REGISTRYINDEX, reference);
+    }
+
     // Functions called from Lua. These raise the standard Lua errors.
 
     /// luaL_checkstring: argument `arg` as a string (numbers are converted).

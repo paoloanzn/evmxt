@@ -1,7 +1,7 @@
 --[[
     This module defines (1) the list of supported operations
-    that can be encoded in Lua and ran by the kernel, and
-    (2) the Op object.
+    that can be encoded in Lua and ran by the kernel, (2) the
+    Op object, and (3) the functions that send Ops to the kernel.
 
     The Op object contains the operation's name, dispatch index, and
     operation's raw data, and an optional destination for calls.
@@ -13,10 +13,26 @@
     local op = Op.new("call", batch({ { true, { 1, 2 } }, { false, { 3 } } }), token)
     local wallet = Op.new("wallet_create")
 
+    send_op hands an Op to the kernel and waits for its result, while
+    async_send_op returns a Promise at once, which resolve_op later turns
+    into the result. The kernel copies each Op when it is sent and runs Ops
+    one at a time in the order they were sent, while main keeps going, so
+    each Op sees the settings left by the Ops sent before it.
+
+    Running send_op will always first run every Op that is still queued.
+
+    Usage: send an Op and wait for it, or queue it and resolve it later:
+    local ops = require("lua-lib.ops")
+    local Op, send_op = ops.Op, ops.send_op
+    local async_send_op, resolve_op = ops.async_send_op, ops.resolve_op
+    local chain_id = send_op(Op.new("get_chain_id"))
+    local wallet_promise = async_send_op(Op.new("wallet_create"))
+    local wallet = resolve_op(wallet_promise)
+
     To execute without submitting a transaction, use eth_call:
     local balanceOf = Call.compile("balanceOf", { "address" })
     local op = Op.new("eth_call", balanceOf(owner), token)
-    local result = coroutine.yield(op)
+    local result = send_op(op)
 
     eth_call returns raw 0x result data from latest state, including "0x" when
     the result is empty. It uses the active wallet's address as sender if set.
@@ -77,6 +93,32 @@ function Op.new(op, data, to)
         data = data,
         to = to
     }, Op)
+end
+
+---@class Promise
+---@field promise integer The Op's position in the kernel queue, from 1.
+local Promise = {}
+
+-- Send an Op to the kernel and wait for its result
+---@param op Op
+---@return any
+function M.send_op(op)
+    return coroutine.yield(op)
+end
+
+-- Queue an Op in the kernel without waiting for it
+---@param op Op
+---@return Promise
+function M.async_send_op(op)
+    return setmetatable(coroutine.yield({ async = op }), Promise)
+end
+
+-- Wait for a queued Op and return its result
+---@param promise Promise
+---@return any
+function M.resolve_op(promise)
+    assert(getmetatable(promise) == Promise, "Invalid promise")
+    return coroutine.yield(promise)
 end
 
 M.Op = Op

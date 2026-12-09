@@ -1,11 +1,13 @@
-//! The handlers of the operations program.lua can yield (kernel/protocol.zig).
+//! The operations program.lua can yield (kernel/protocol.zig), in three steps:
 //!
-//! A handler finds its operation on the coroutine stack as
-//! [operation, index, data]. On success it pushes exactly one response. On
-//! failure it leaves the stack as it found it and describes the failure in
-//! the Diag, which the runtime prints.
+//! - `copy`, on the main thread, reads an Op from the coroutine stack as
+//!   [operation, index, data] into a `Request` and leaves the stack as it
+//!   found it. Bad data fails here, before the Op is queued.
+//! - `run`, on the op thread, performs a Request against the kernel state.
+//!   It returns a `Result`, or describes the failure in the Diag.
+//! - `push`, on the main thread, hands a Result to Lua.
 //!
-//! Handlers use the stack and Scratch only: Ctx has no Heap on purpose.
+//! Handlers use Scratch only: Ctx has no Heap and no Lua on purpose.
 
 const std = @import("std");
 const crypto = @import("crypto.zig");
@@ -61,9 +63,8 @@ pub const Diag = struct {
     }
 };
 
-/// Everything an operation can touch.
+/// Everything an operation can touch. Only the op thread holds one.
 pub const Ctx = struct {
-    co: Lua,
     io: std.Io,
     secp: crypto.Secp256k1,
     state: *State,
@@ -74,30 +75,160 @@ pub const Ctx = struct {
 
 pub const Error = Diag.Failure || Scratch.Error;
 
-pub fn run(op: Op, ctx: Ctx) Error!void {
+/// An Op copied out of Lua, with its data already checked. Slices point into
+/// the scratch given to `copy`.
+pub const Request = union(Op) {
+    call: ContractCall,
+    wallet_create,
+    get_chain_id,
+    set_wallet: eth.PrivateKey,
+    get_nonce,
+    set_gas: Gas,
+    get_balance,
+    eth_call: ContractCall,
+
+    /// Wipe the private key a set_wallet Request holds.
+    pub fn wipe(r: *Request) void {
+        if (r.* == .set_wallet) r.set_wallet.wipe();
+    }
+};
+
+const ContractCall = struct {
+    to: eth.Address,
+    calldata: []const u8,
+};
+
+/// What an operation hands back to Lua. Slices point into the op's scratch.
+pub const Result = union(enum) {
+    string: []const u8,
+    integer: lua.Integer,
+    boolean: bool,
+    wallet: NewWallet,
+};
+
+/// wallet_create's result, as lowercase 0x hex strings.
+pub const NewWallet = struct {
+    private_key: hex.Hex(32),
+    public_key: hex.Hex(64),
+    address: hex.Hex(20),
+};
+
+// Main thread: copying Ops out of Lua.
+
+/// Read and check the Op on the stack as [operation, index, data], leaving
+/// the stack as it was.
+pub fn copy(op: Op, co: Lua, s: Scratch, diag: *Diag) Error!Request {
     return switch (op) {
-        .call => call(ctx),
-        .wallet_create => walletCreate(ctx),
-        .get_chain_id => getChainId(ctx),
-        .set_wallet => setWallet(ctx),
-        .get_nonce => getNonce(ctx),
-        .set_gas => setGas(ctx),
-        .get_balance => getBalance(ctx),
-        .eth_call => ethCall(ctx),
+        .call => .{ .call = try copyCall(co, s, diag) },
+        .eth_call => .{ .eth_call = try copyCall(co, s, diag) },
+        .set_wallet => .{ .set_wallet = try copyKey(co, diag) },
+        .set_gas => .{ .set_gas = try copyGas(co, diag) },
+        inline .wallet_create, .get_chain_id => |tag| if (co.isNil(-1))
+            @unionInit(Request, @tagName(tag), {})
+        else
+            diag.fail("{t} does not accept data", .{tag}),
+        inline .get_nonce, .get_balance => |tag| if (co.isNil(-1))
+            @unionInit(Request, @tagName(tag), {})
+        else
+            diag.fail("{t} requires a runtime context and no data", .{tag}),
     };
 }
 
-/// Encode the compiled Call in Op.data, sign an EIP-1559 transaction with the
-/// active wallet and settings, broadcast it, and return its hash. The nonce
-/// moves to the next value once the node accepts the transaction.
-fn call(ctx: Ctx) Error!void {
+/// Read Op.to and encode the compiled Call in Op.data, for both call paths.
+fn copyCall(co: Lua, s: Scratch, diag: *Diag) Error!ContractCall {
+    const top = co.getTop();
+    defer co.setTop(top);
+    const operation = top - 2;
+    if (top < 3 or !co.isTable(operation) or !co.checkStack(2))
+        return diag.fail("invalid call operation stack", .{});
+
+    _ = co.rawGetField(operation, "to");
+    const to = hex.parseFixed(20, co.stringAt(-1) orelse "") orelse
+        return diag.fail("call requires Op.to: 0x followed by 40 hex digits", .{});
+    return .{ .to = to, .calldata = try lua_abi.encodeCall(co, top, s, diag) };
+}
+
+/// Decode set_wallet's hex private key. Whether it is a valid secp256k1 key
+/// is checked when the Op runs.
+fn copyKey(co: Lua, diag: *Diag) Diag.Failure!eth.PrivateKey {
+    const text = co.stringAt(-1) orelse return diag.fail("set_wallet requires a private_key", .{});
+    var key: eth.PrivateKey = undefined;
+    const decoded = if (text.len >= 2) hex.decode(text, &key.bytes) else null;
+    if (decoded != null and decoded.?.len == 32) return key;
+    key.wipe();
+    return diag.fail("invalid private_key or failed address derivation", .{});
+}
+
+/// A Gas object's limit and 32-byte big-endian fees. Its storage is checked
+/// again here, in case Lua code changed the object.
+fn copyGas(co: Lua, diag: *Diag) Diag.Failure!Gas {
+    const top = co.getTop();
+    if (!co.isTable(top) or !co.checkStack(3))
+        return diag.fail("set_gas requires a runtime context and a Gas object", .{});
+    defer co.setTop(top);
+
+    _ = co.rawGetField(top, "gas_limit");
+    _ = co.rawGetField(top, "max_priority_fee_per_gas");
+    _ = co.rawGetField(top, "max_fee_per_gas");
+    const limit = if (co.isInteger(-3)) co.toInteger(-3).? else -1;
+    const priority = co.stringAt(-2) orelse "";
+    const maximum = co.stringAt(-1) orelse "";
+    if (limit < 0 or priority.len != 32 or maximum.len != 32)
+        return diag.fail("invalid Gas object storage", .{});
+    return .{
+        .limit = @intCast(limit),
+        .max_priority_fee = std.mem.readInt(u256, priority[0..32], .big),
+        .max_fee = std.mem.readInt(u256, maximum[0..32], .big),
+    };
+}
+
+/// Push a Result as the Op's response, wiping the private key it may hold.
+pub fn push(co: Lua, result: *Result) void {
+    switch (result.*) {
+        .string => |bytes| co.pushString(bytes),
+        .integer => |value| co.pushInteger(value),
+        .boolean => |value| co.pushBoolean(value),
+        .wallet => |*wallet| {
+            co.createTable(0, 3);
+            co.pushString(&wallet.private_key);
+            co.setField(-2, "private_key");
+            co.pushString(&wallet.public_key);
+            co.setField(-2, "public_key");
+            co.pushString(&wallet.address);
+            co.setField(-2, "address");
+            std.crypto.secureZero(u8, &wallet.private_key);
+        },
+    }
+}
+
+// Op thread: running Requests.
+
+pub fn run(r: *const Request, ctx: Ctx) Error!Result {
+    return switch (r.*) {
+        .call => |*contract| call(ctx, contract),
+        .wallet_create => walletCreate(ctx),
+        .get_chain_id => getChainId(ctx),
+        .set_wallet => |*key| setWallet(ctx, key),
+        .get_nonce => getNonce(ctx),
+        .set_gas => |gas| {
+            ctx.state.gas = gas;
+            return .{ .boolean = true };
+        },
+        .get_balance => getBalance(ctx),
+        .eth_call => |*contract| ethCall(ctx, contract),
+    };
+}
+
+/// Sign an EIP-1559 transaction for the encoded Call with the active wallet
+/// and settings, broadcast it, and return its hash. The nonce moves to the
+/// next value once the node accepts the transaction.
+fn call(ctx: Ctx, contract: *const ContractCall) Error!Result {
     const state = ctx.state;
     if (ctx.rpc.url.len == 0) return ctx.diag.fail("call requires an RPC URL", .{});
     const wallet = if (state.wallet) |*wallet| wallet else return ctx.diag.fail("call requires an active wallet", .{});
     const chain_id = state.chain_id orelse return ctx.diag.fail("call requires chain ID", .{});
     const nonce = state.nonce orelse return ctx.diag.fail("call requires a nonce", .{});
     const gas = state.gas orelse return ctx.diag.fail("call requires gas settings", .{});
-    const contract = try prepareContractCall(ctx);
 
     const transaction: tx.Transaction = .{
         .chain_id = chain_id,
@@ -116,15 +247,14 @@ fn call(ctx: Ctx) Error!void {
         return ctx.diag.fail("eth_sendRawTransaction returned an invalid transaction hash", .{});
     // The largest nonce has no successor: ask the node again before the next call.
     state.nonce = std.math.add(u64, nonce, 1) catch null;
-    ctx.co.pushString(response);
+    return .{ .string = response };
 }
 
-/// Run the compiled Call against the latest state without sending a
+/// Run the encoded Call against the latest state without sending a
 /// transaction and return the raw result data. The active wallet, if any, is
 /// the sender; the node picks the gas limit.
-fn ethCall(ctx: Ctx) Error!void {
+fn ethCall(ctx: Ctx, contract: *const ContractCall) Error!Result {
     if (ctx.rpc.url.len == 0) return ctx.diag.fail("eth_call requires an RPC URL", .{});
-    const contract = try prepareContractCall(ctx);
 
     const CallObject = struct { to: []const u8, data: []const u8, from: ?[]const u8 = null };
     const to = hex.encode(20, &contract.to);
@@ -137,35 +267,25 @@ fn ethCall(ctx: Ctx) Error!void {
     const response = try request(ctx, "eth_call", .{ object, "latest" }, "eth_call RPC request failed");
     // Results are byte strings, so empty data is valid but odd hex lengths are not.
     if (!hex.isData(response)) return ctx.diag.fail("eth_call returned invalid result data", .{});
-    ctx.co.pushString(response);
+    return .{ .string = response };
 }
 
 /// Return a new random wallet as { private_key, public_key, address }, each a
 /// lowercase 0x hex string (a 64-byte public key without the 0x04 marker).
 /// The wallet does not become the active one.
-fn walletCreate(ctx: Ctx) Error!void {
-    const co = ctx.co;
-    if (!co.isNil(-1)) return ctx.diag.fail("wallet_create does not accept data", .{});
-
+fn walletCreate(ctx: Ctx) Error!Result {
     var key = ctx.secp.generateKey(ctx.io) catch return ctx.diag.fail("Failed to create wallet", .{});
     defer key.wipe();
     const public_key = ctx.secp.publicKey(&key).?;
-    const address = crypto.address(&public_key);
-
-    var key_hex = hex.encode(32, &key.bytes);
-    defer std.crypto.secureZero(u8, &key_hex);
-    co.createTable(0, 3);
-    co.pushString(&key_hex);
-    co.setField(-2, "private_key");
-    co.pushString(&hex.encode(64, &public_key));
-    co.setField(-2, "public_key");
-    co.pushString(&hex.encode(20, &address));
-    co.setField(-2, "address");
+    return .{ .wallet = .{
+        .private_key = hex.encode(32, &key.bytes),
+        .public_key = hex.encode(64, &public_key),
+        .address = hex.encode(20, &crypto.address(&public_key)),
+    } };
 }
 
 /// Ask the node for its chain ID, keep it for signing, and return it.
-fn getChainId(ctx: Ctx) Error!void {
-    if (!ctx.co.isNil(-1)) return ctx.diag.fail("get_chain_id does not accept data", .{});
+fn getChainId(ctx: Ctx) Error!Result {
     if (ctx.rpc.url.len == 0) return ctx.diag.fail("get_chain_id requires an RPC URL", .{});
 
     const response = try request(ctx, "eth_chainId", .{}, "Failed to query eth_chainId");
@@ -175,31 +295,24 @@ fn getChainId(ctx: Ctx) Error!void {
     const chain_id = hex.readBig(u64, value);
     if (chain_id > lua.max_integer) return ctx.diag.fail("Chain ID exceeds the Lua integer range", .{});
 
-    ctx.co.pushInteger(@intCast(chain_id));
     ctx.state.chain_id = chain_id;
+    return .{ .integer = @intCast(chain_id) };
 }
 
-/// Make the given hex private key the active wallet and return true. An
-/// unusable key leaves the previous wallet active.
-fn setWallet(ctx: Ctx) Error!void {
-    const text = ctx.co.stringAt(-1) orelse return ctx.diag.fail("set_wallet requires a private_key", .{});
-
-    var key: eth.PrivateKey = undefined;
-    defer key.wipe();
-    const decoded = if (text.len >= 2) hex.decode(text, &key.bytes) else null;
-    const public_key = (if (decoded != null and decoded.?.len == 32) ctx.secp.publicKey(&key) else null) orelse
+/// Make the private key the active wallet and return true. An unusable key
+/// leaves the previous wallet active.
+fn setWallet(ctx: Ctx, key: *const eth.PrivateKey) Error!Result {
+    const public_key = ctx.secp.publicKey(key) orelse
         return ctx.diag.fail("invalid private_key or failed address derivation", .{});
-
     if (ctx.state.wallet) |*old| old.key.wipe();
-    ctx.state.wallet = .{ .key = key, .address = crypto.address(&public_key) };
-    ctx.co.pushBoolean(true);
+    ctx.state.wallet = .{ .key = key.*, .address = crypto.address(&public_key) };
+    return .{ .boolean = true };
 }
 
 /// Fetch the active wallet's pending nonce, keep it, and return it; return -1
 /// without asking the node when no wallet is active.
-fn getNonce(ctx: Ctx) Error!void {
-    if (!ctx.co.isNil(-1)) return ctx.diag.fail("get_nonce requires a runtime context and no data", .{});
-    const wallet = ctx.state.wallet orelse return ctx.co.pushInteger(-1);
+fn getNonce(ctx: Ctx) Error!Result {
+    const wallet = ctx.state.wallet orelse return .{ .integer = -1 };
     if (ctx.rpc.url.len == 0) return ctx.diag.fail("get_nonce requires an RPC URL", .{});
 
     const address = hex.encode(20, &wallet.address);
@@ -209,12 +322,11 @@ fn getNonce(ctx: Ctx) Error!void {
     if (nonce > lua.max_integer) return ctx.diag.fail("Nonce exceeds the Lua integer range", .{});
 
     ctx.state.nonce = nonce;
-    ctx.co.pushInteger(@intCast(nonce));
+    return .{ .integer = @intCast(nonce) };
 }
 
 /// Return the active wallet's balance at "latest" as the node's 0x quantity.
-fn getBalance(ctx: Ctx) Error!void {
-    if (!ctx.co.isNil(-1)) return ctx.diag.fail("get_balance requires a runtime context and no data", .{});
+fn getBalance(ctx: Ctx) Error!Result {
     const wallet = ctx.state.wallet orelse return ctx.diag.fail("get_balance requires an active wallet", .{});
     if (ctx.rpc.url.len == 0) return ctx.diag.fail("get_balance requires an RPC URL", .{});
 
@@ -222,58 +334,7 @@ fn getBalance(ctx: Ctx) Error!void {
     const response = try request(ctx, "eth_getBalance", .{ @as([]const u8, &address), "latest" }, "eth_getBalance RPC request failed");
     if (hex.parseQuantity(eth.Wei, response) == null)
         return ctx.diag.fail("eth_getBalance returned an invalid balance quantity", .{});
-    ctx.co.pushString(response);
-}
-
-/// Copy a Gas object's limit and 32-byte big-endian fees and return true. Its
-/// storage is checked again here, in case Lua code changed the object.
-fn setGas(ctx: Ctx) Error!void {
-    const co = ctx.co;
-    const top = co.getTop();
-    if (!co.isTable(top) or !co.checkStack(3))
-        return ctx.diag.fail("set_gas requires a runtime context and a Gas object", .{});
-    errdefer co.setTop(top);
-
-    _ = co.rawGetField(top, "gas_limit");
-    _ = co.rawGetField(top, "max_priority_fee_per_gas");
-    _ = co.rawGetField(top, "max_fee_per_gas");
-    const limit = if (co.isInteger(-3)) co.toInteger(-3).? else -1;
-    const priority = co.stringAt(-2) orelse "";
-    const maximum = co.stringAt(-1) orelse "";
-    if (limit < 0 or priority.len != 32 or maximum.len != 32)
-        return ctx.diag.fail("invalid Gas object storage", .{});
-
-    ctx.state.gas = .{
-        .limit = @intCast(limit),
-        .max_priority_fee = std.mem.readInt(u256, priority[0..32], .big),
-        .max_fee = std.mem.readInt(u256, maximum[0..32], .big),
-    };
-    co.setTop(top);
-    co.pushBoolean(true);
-}
-
-const ContractCall = struct {
-    to: eth.Address,
-    calldata: []const u8,
-};
-
-/// Read Op.to and encode the compiled Call in Op.data, for both call paths.
-fn prepareContractCall(ctx: Ctx) Error!ContractCall {
-    const co = ctx.co;
-    const top = co.getTop();
-    if (top < 3) return ctx.diag.fail("invalid call operation stack", .{});
-    defer co.setTop(top);
-
-    const operation = top - 2;
-    if (!co.isTable(operation) or !co.checkStack(2)) return ctx.diag.fail("invalid call operation stack", .{});
-    _ = co.rawGetField(operation, "to");
-    const to = hex.parseFixed(20, co.stringAt(-1) orelse "") orelse
-        return ctx.diag.fail("call requires Op.to: 0x followed by 40 hex digits", .{});
-    return .{ .to = to, .calldata = try encodeCall(ctx, top) };
-}
-
-fn encodeCall(ctx: Ctx, call_index: c_int) Error![]const u8 {
-    return lua_abi.encodeCall(ctx.co, call_index, ctx.scratch, ctx.diag);
+    return .{ .string = response };
 }
 
 fn signTransaction(ctx: Ctx, transaction: *const tx.Transaction, key: *const eth.PrivateKey) Error![]const u8 {
@@ -297,7 +358,7 @@ fn request(ctx: Ctx, method: []const u8, params: anytype, comptime failure: []co
 test "Ctx: size" {
     // Passed by value to every operation handler.
     if (@sizeOf(usize) != 8) return error.SkipZigTest;
-    try std.testing.expectEqual(64, @sizeOf(Ctx));
+    try std.testing.expectEqual(56, @sizeOf(Ctx));
 }
 
 test "State: size" {

@@ -5,10 +5,11 @@
 //!   anything larger is written into a slice the caller passes.
 //! - `Static`: a region reserved in the program image (.bss), handed out
 //!   while the program starts and never freed. It holds what is sized once at
-//!   startup: the scratch buffer, a library's context.
-//! - `Scratch`: bump memory for one operation. The runtime resets it after
-//!   every operation, so nothing taken from it outlives the operation. When
-//!   it is full, the operation fails.
+//!   startup: the scratch rings, a library's context.
+//! - `Scratch`: bump memory for one operation, inside a `Ring` frame. The
+//!   frame is freed once the operation's result has reached Lua, so nothing
+//!   taken from it outlives the operation. When it is full, the operation
+//!   fails.
 //! - `Heap`: the general-purpose heap, for long-lived state whose size is not
 //!   known in advance (the Lua VM, the HTTP client). Operation handlers never
 //!   get one.
@@ -19,19 +20,26 @@
 //! either tier is a pointer bump, with no call through the
 //! `std.mem.Allocator` interface.
 //!
+//! A `Ring` is how scratch memory crosses threads. One thread fills frames
+//! in order and another frees them in the same order, so the two share only
+//! the ring's tail position and never wait on each other's allocations.
+//!
 //! Raw `std.mem.Allocator` values stay out of kernel signatures: a function
 //! that already holds a tier hands one to the std APIs that need it.
 
 const std = @import("std");
 const FixedBufferAllocator = std.heap.FixedBufferAllocator;
 
-/// Fits the largest working set of one operation (an encoded request, its
-/// text forms and a large reply) with room to spare. Pages of the static
-/// region that are never touched cost nothing.
-pub const scratch_size = 4 * 1024 * 1024;
+/// The main thread copies each operation out of Lua into this ring, and the
+/// op thread frees the copy once the operation has run.
+pub const request_ring_size = 1024 * 1024;
 
-/// The scratch buffer, plus room for small objects made at startup.
-pub const static_size = scratch_size + 64 * 1024;
+/// The op thread runs each operation in a frame of this ring (its working
+/// memory and reply), and the main thread frees it once the result is in Lua.
+pub const result_ring_size = 3 * 1024 * 1024;
+
+/// Pages of the static region that are never touched cost nothing.
+pub const static_size = request_ring_size + result_ring_size + 128 * 1024;
 
 var program_region: [static_size]u8 align(std.heap.page_size_min) = undefined;
 var program_region_taken = false;
@@ -121,6 +129,84 @@ pub const ScratchOwner = struct {
     }
 };
 
+/// Scratch memory passed between two threads, one frame per operation. The
+/// producer fills frames in order; the consumer releases them in the same
+/// order. Every frame has `frame_size` bytes while it is filled, then keeps
+/// only what it used. A frame is half the ring, so the producer waits only
+/// while unreleased frames hold more than half of it.
+pub const Ring = struct {
+    buffer: []u8,
+    frame_size: usize,
+    /// Producer only: where the last frame ended. Positions only grow; the
+    /// offset in `buffer` is the position modulo its length.
+    head: u64 = 0,
+    /// Written by the consumer: every position before it is free.
+    tail: std.atomic.Value(u64) = .init(0),
+    /// Counts releases, so that a waiting producer can sleep on it.
+    releases: std.atomic.Value(u32) = .init(0),
+    /// Set while the producer sleeps, so that a release only makes a system
+    /// call when someone waits for it.
+    sleeping: std.atomic.Value(bool) = .init(false),
+
+    /// A frame being filled. The producer allocates from `scratch()`.
+    pub const Frame = struct {
+        start: u64,
+        owner: ScratchOwner,
+
+        pub fn scratch(frame: *Frame) Scratch {
+            return frame.owner.scratch();
+        }
+    };
+
+    /// Take a ring of `size` bytes from static memory.
+    pub fn init(static: Static, size: usize) Static.Error!Ring {
+        return .{ .buffer = try static.alignedAlloc(u8, .@"16", size), .frame_size = size / 2 };
+    }
+
+    /// Producer: start the next frame, or return null when the consumer has
+    /// to release frames first. A frame never wraps around the buffer's end.
+    pub fn begin(r: *Ring) ?Frame {
+        const len = r.buffer.len;
+        var start = r.head;
+        const offset: usize = @intCast(start % len);
+        if (len - offset < r.frame_size) start += len - offset;
+        if (start + r.frame_size - r.tail.load(.acquire) > len) return null;
+        const at: usize = @intCast(start % len);
+        return .{ .start = start, .owner = .initBuffer(r.buffer[at..][0..r.frame_size]) };
+    }
+
+    /// Producer: close the frame, keeping what it used. Returns its end,
+    /// which the consumer passes to `release`.
+    pub fn commit(r: *Ring, frame: *const Frame) u64 {
+        r.head = frame.start + std.mem.alignForward(usize, frame.owner.fba.end_index, 16);
+        return r.head;
+    }
+
+    /// Consumer: free every frame that ends at or before `end`, and wake a
+    /// waiting producer.
+    pub fn release(r: *Ring, io: std.Io, end: u64) void {
+        r.tail.store(end, .release);
+        r.wake(io);
+    }
+
+    /// Wake a waiting producer without releasing anything, so that it can
+    /// notice the program is stopping.
+    pub fn wake(r: *Ring, io: std.Io) void {
+        // Both sides are seq_cst: either this sees `sleeping`, or the
+        // producer's wait sees the new count and does not sleep.
+        _ = r.releases.fetchAdd(1, .seq_cst);
+        if (r.sleeping.load(.seq_cst)) io.futexWake(u32, &r.releases.raw, 1);
+    }
+
+    /// Producer: sleep until a release after `seen`, a value read from
+    /// `releases` before the `begin` that failed.
+    pub fn waitRelease(r: *Ring, io: std.Io, seen: u32) std.Io.Cancelable!void {
+        r.sleeping.store(true, .seq_cst);
+        defer r.sleeping.store(false, .monotonic);
+        return io.futexWait(u32, &r.releases.raw, seen);
+    }
+};
+
 /// The general-purpose heap. The process owns it; `main` wraps it once and
 /// passes it to what it creates at startup.
 pub const Heap = struct {
@@ -178,4 +264,37 @@ test "Static: aligned allocation and the scratch buffer" {
     _ = try scratch_owner.scratch().alloc(u8, 64);
     try std.testing.expectError(error.ScratchFull, scratch_owner.scratch().alloc(u8, 1));
     try std.testing.expectError(error.StaticFull, static.alloc(u8, 256));
+}
+
+test "Ring: frames are freed in order and never wrap" {
+    var region: [256]u8 align(16) = undefined;
+    var static_owner: StaticOwner = .init(&region);
+    var ring: Ring = try .init(static_owner.static(), 128);
+    const io = std.testing.io;
+
+    var first = ring.begin().?;
+    _ = try first.scratch().alloc(u8, 40);
+    try std.testing.expectError(error.ScratchFull, first.scratch().alloc(u8, 32));
+    const first_end = ring.commit(&first);
+    try std.testing.expectEqual(48, first_end);
+
+    // 80 bytes are left before the end: the next frame fits.
+    var second = ring.begin().?;
+    _ = try second.scratch().alloc(u8, 64);
+    const second_end = ring.commit(&second);
+    try std.testing.expectEqual(112, second_end);
+
+    // 16 bytes before the end are too few, so the next frame must start at
+    // offset 0, which the first frame holds until it is released.
+    try std.testing.expect(ring.begin() == null);
+    const seen = ring.releases.load(.acquire);
+    ring.release(io, first_end);
+    try std.testing.expect(ring.releases.load(.acquire) != seen);
+    // The second frame still holds offsets 48 to 64.
+    try std.testing.expect(ring.begin() == null);
+    ring.release(io, second_end);
+
+    var third = ring.begin().?;
+    try std.testing.expectEqual(@intFromPtr(ring.buffer.ptr), @intFromPtr((try third.scratch().alloc(u8, 1)).ptr));
+    try std.testing.expectEqual(144, ring.commit(&third));
 }

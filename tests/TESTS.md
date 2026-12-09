@@ -67,7 +67,7 @@ A passing run prints each case and command, then one line per file:
   $ [env] [RPC_URL=http://127.0.0.1:9/unused] [/path/to/evmxt]
 ...
 ok: 001-boot.sh (13 cases)
-ok: 002-protocol.sh (9 cases)
+ok: 002-protocol.sh (20 cases)
 ok: 003-wallet.sh (12 cases)
 ok: 004-rpc-reads.sh (22 cases)
 ok: 005-transactions.sh (9 cases)
@@ -103,9 +103,14 @@ The cases pin down the following contract:
   working directory. `config.lua` must set `global_config.rpc_url` to a
   string. `program.lua` must return a table with a `main` function, which the
   kernel runs.
-- **Yield protocol:** `main` yields one `Op` table (`index`, `data`, `to`) at
-  a time. The kernel performs the operation, and the result becomes the
-  return value of `coroutine.yield`.
+- **Yield protocol:** `main` yields one table at a time. For an `Op` table
+  (`index`, `data`, `to`), the kernel performs the operation, and the result
+  becomes the return value of `coroutine.yield`. `{ async = <Op> }` sends the
+  operation without waiting and returns a promise, `{ promise = <n> }`, that
+  `main` yields later for the result. Operations run one at a time, in send
+  order, while `main` keeps going. Bad operation data stops the program when
+  the operation is sent; any other failure stops it at `main`'s next yield.
+  Operations left when `main` returns run before the program exits.
 - **Output:** Lua's `print` writes to stdout. Every kernel error is one line
   on stderr, prefixed with `(c) error:` for kernel checks and `(lua) error:`
   for Lua errors. Configuration errors have no prefix.
@@ -119,7 +124,7 @@ The cases pin down the following contract:
 | File | Covers | Cases |
 |---|---|---|
 | `001-boot.sh` | Configuration errors, loading `program.lua`, the shape of the returned table, errors in `main`. | 13 |
-| `002-protocol.sh` | Results flowing back into `main`, and malformed yields: a non-table, zero or two values, a bad or unknown index. | 9 |
+| `002-protocol.sh` | Results flowing back into `main`, async sends and their promises, and malformed yields: a non-table, zero or two values, a bad or unknown index, an unknown or reused promise, bad data in an async Op. | 20 |
 | `003-wallet.sh` | `wallet_create` output, `set_wallet` key validation and replacement, `get_nonce` without a wallet. | 12 |
 | `004-rpc-reads.sh` | `get_chain_id`, `get_nonce`, `get_balance` and `eth_call`: request params, result parsing, RPC and HTTP errors, ABI encoding and argument errors. | 22 |
 | `005-transactions.sh` | Signed EIP-1559 transfers, the nonce advancing, missing prerequisites, rejected sends, `set_gas` validation. | 9 |
@@ -213,8 +218,9 @@ variables such as `$KEY`.
 Conventions the existing cases follow:
 
 - **Build programs with `lua-lib`.** Use `Op`, `Call` and `Gas`, the API real
-  programs use. Yield a raw table only for input that `Op.new` would reject
-  before the kernel saw it, such as an unknown index or a missing destination.
+  programs use. Yield a raw table only for input that `lua-lib` would reject
+  before the kernel saw it, such as an unknown index, a missing destination or
+  a promise the kernel never returned.
 - **Derive expected output from the promised behavior.** Take values that
   need computing from an independent tool, and note their inputs in the file.
 - **Fix the contract before the expectation.** When a case fails, decide

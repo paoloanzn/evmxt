@@ -6,6 +6,8 @@
     local ERC20 = require("plugins.erc_20.erc20")
     local Chain = require("lua-lib.chains").BASE
     local Token = require("lua-lib.tokens").USDC[Chain]
+    local ops = require("lua-lib.ops")
+    local Op, send_op = ops.Op, ops.send_op
     local spender = "0x....."
     local recepient = "0x....."
     local amount = 500
