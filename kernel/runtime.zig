@@ -167,7 +167,7 @@ const Executor = struct {
     fn loop(e: *Executor) void {
         while (e.requests.receive(e.io)) |next| {
             var request = next;
-            defer request.value.wipe();
+            defer ops.wipe(&request.value);
             // Ops still queued when the program stops do not run.
             if (e.requests.isClosed()) return;
             var frame = e.results.begin(e.io) catch return;
@@ -283,7 +283,7 @@ const Program = struct {
             error.ScratchFull => p.fail("{t} needs more than {d} KiB of scratch memory", .{ op, e.requests.ring.frame_size >> 10 }),
         };
         co.pop(2);
-        defer request.wipe();
+        defer ops.wipe(&request);
         e.requests.send(e.io, &frame, request) catch return p.fail("The op thread stopped", .{});
         p.sent += 1;
     }
