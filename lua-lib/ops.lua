@@ -17,12 +17,9 @@
     async_send_op only queues the Op and returns a Promise, which resolve_op
     later turns into the result. The kernel runs Ops one at a time in the
     order they were sent, so each Op sees the settings left by the Ops sent
-    before it, and send_op first runs every Op still queued.
+    before it.
 
-    A Promise resolves once. A failed Op stops the program when it runs, and
-    Ops still queued when main returns run before the program ends. The
-    kernel reads an Op only when it runs, so a queued Op and its data should
-    be treated as read-only until then.
+    Running send_op will always first run every Op that is still queued.
 
     Usage: send an Op and wait for it, or queue it and resolve it later:
     local ops = require("lua-lib.ops")
