@@ -14,10 +14,10 @@
     local wallet = Op.new("wallet_create")
 
     send_op hands an Op to the kernel and waits for its result, while
-    async_send_op only queues the Op and returns a Promise, which resolve_op
-    later turns into the result. The kernel runs Ops one at a time in the
-    order they were sent, so each Op sees the settings left by the Ops sent
-    before it.
+    async_send_op returns a Promise at once, which resolve_op later turns
+    into the result. The kernel copies each Op when it is sent and runs Ops
+    one at a time in the order they were sent, while main keeps going, so
+    each Op sees the settings left by the Ops sent before it.
 
     Running send_op will always first run every Op that is still queued.
 

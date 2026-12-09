@@ -125,9 +125,10 @@ STDERR
 
 # Async sends ----------------------------------------------------------------
 # async_send_op yields { async = <Op> } and receives a promise at once;
-# resolve_op yields the promise and receives the Op's result. Queued Ops run
-# one at a time, in send order: when a promise or a plain Op needs them, and
-# after main returns. KEY and ADDRESS are the pair 004-rpc-reads.sh uses.
+# resolve_op yields the promise and receives the Op's result. The kernel runs
+# Ops one at a time, in send order, while main keeps going; a failed Op stops
+# the program at main's next send or resolve, or once main returns. KEY and
+# ADDRESS are the pair 004-rpc-reads.sh uses.
 
 KEY=0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318
 ADDRESS=0x2c7536e3605d9c16a7a3d7b1898e529396a65c23
@@ -144,7 +145,7 @@ return {
     end
 }
 LUA
-expect_process 'T2.10: an async Op runs only when its promise is resolved' 1 \
+expect_process 'T2.10: a failed async Op stops the program at the next resolve' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 sent
 STDOUT

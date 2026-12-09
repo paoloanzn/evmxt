@@ -105,10 +105,12 @@ The cases pin down the following contract:
   kernel runs.
 - **Yield protocol:** `main` yields one table at a time. For an `Op` table
   (`index`, `data`, `to`), the kernel performs the operation, and the result
-  becomes the return value of `coroutine.yield`. `{ async = <Op> }` queues the
-  operation instead and returns a promise, `{ promise = <n> }`, that `main`
-  yields later for the result. Queued operations run one at a time, in send
-  order, and those left when `main` returns run before the program exits.
+  becomes the return value of `coroutine.yield`. `{ async = <Op> }` sends the
+  operation without waiting and returns a promise, `{ promise = <n> }`, that
+  `main` yields later for the result. Operations run one at a time, in send
+  order, while `main` keeps going. A failed operation stops the program at
+  `main`'s next yield, and those left when `main` returns run before the
+  program exits.
 - **Output:** Lua's `print` writes to stdout. Every kernel error is one line
   on stderr, prefixed with `(c) error:` for kernel checks and `(lua) error:`
   for Lua errors. Configuration errors have no prefix.

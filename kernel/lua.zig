@@ -133,11 +133,6 @@ pub const Lua = struct {
         return c.lua_isinteger(l.L, index) != 0;
     }
 
-    /// The two values are the same, without metamethods.
-    pub fn rawEqual(l: Lua, a: c_int, b: c_int) bool {
-        return c.lua_rawequal(l.L, a, b) != 0;
-    }
-
     pub fn toBoolean(l: Lua, index: c_int) bool {
         return c.lua_toboolean(l.L, index) != 0;
     }
@@ -232,11 +227,6 @@ pub const Lua = struct {
 
     pub fn pushFunction(l: Lua, function: c.lua_CFunction) void {
         c.lua_pushcclosure(l.L, function, 0);
-    }
-
-    /// Push a copy of the value at `index`.
-    pub fn pushValue(l: Lua, index: c_int) void {
-        c.lua_pushvalue(l.L, index);
     }
 
     // Registry.
