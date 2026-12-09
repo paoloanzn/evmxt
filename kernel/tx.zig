@@ -92,7 +92,7 @@ fn envelope(s: Scratch, fields: []const rlp.Item) Error![]u8 {
     return out;
 }
 
-test "encodes the unsigned fields in EIP-1559 order" {
+test "envelope: unsigned fields in EIP-1559 order" {
     var buffer: [256]u8 = undefined;
     var scratch_owner: mem.ScratchOwner = .initBuffer(&buffer);
     const s = scratch_owner.scratch();
@@ -113,7 +113,7 @@ test "encodes the unsigned fields in EIP-1559 order" {
     try std.testing.expectEqual(2 + 1 + 21 + 1 + 33, encoded.len);
 }
 
-test "signs the transaction the C kernel signed" {
+test "encodeSigned: same bytes as the C kernel" {
     var buffer: [1024]u8 = undefined;
     var scratch_owner: mem.ScratchOwner = .initBuffer(&buffer);
     const s = scratch_owner.scratch();

@@ -286,7 +286,7 @@ fn testEncode(code: [:0]const u8, diag: *Diag) ![]u8 {
     return std.testing.allocator.dupe(u8, calldata);
 }
 
-test "encodes a Call read from Lua" {
+test "encodeCall: Call read from Lua" {
     var diag: Diag = .{};
     const calldata = try testEncode(
         \\return { selector = "\xa5\x64\x3b\xf2", values = { "dave", true, { 1, "0x02", 3 } }, params = {
@@ -309,7 +309,7 @@ test "encodes a Call read from Lua" {
     try std.testing.expectEqualSlices(u8, &expected, calldata);
 }
 
-test "names the failing argument by its path" {
+test "encodeCall: error names the argument path" {
     const cases = [_]struct { code: [:0]const u8, message: []const u8 }{
         .{
             .code =

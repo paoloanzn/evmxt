@@ -219,7 +219,7 @@ fn expectEncoding(expected_hex: []const u8, selector: ?eth.Selector, args: []con
     try std.testing.expectEqualSlices(u8, want, try encode(selector, args, &out));
 }
 
-test "encodes the examples from the Solidity ABI specification" {
+test "encode: examples from the Solidity ABI specification" {
     // sam(bytes,bool,uint256[]) with ("dave", true, [1, 2, 3])
     try expectEncoding("a5643bf2" ++
         "0000000000000000000000000000000000000000000000000000000000000060" ++
@@ -280,7 +280,7 @@ test "encodes the examples from the Solidity ABI specification" {
     });
 }
 
-test "keeps scalar alignment and the type of an empty T[0]" {
+test "encode: scalar alignment and an empty T[0]" {
     try expectEncoding("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff80" ++
         "000000000000000000000000000000000000000000000000000000000000dead" ++
         "ab00000000000000000000000000000000000000000000000000000000000000", null, &.{
@@ -297,7 +297,7 @@ test "keeps scalar alignment and the type of an empty T[0]" {
     try expectEncoding("", null, &.{});
 }
 
-test "rejects mixed arrays, deep nesting and a short output" {
+test "encode: mixed arrays, deep nesting and a short output" {
     var out: [64]u8 = undefined;
     const mixed: []const Value = &.{.{ .array = &.{ .uint(1), .{ .bytes = "x" } } }};
     try std.testing.expectError(error.MixedArray, encode(null, mixed, &out));

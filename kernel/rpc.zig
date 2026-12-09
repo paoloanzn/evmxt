@@ -149,7 +149,7 @@ fn scanResult(s: Scratch, scanner: *std.json.Scanner) (std.json.Scanner.NextErro
 
 const testing = std.testing;
 
-test "requests serialize as compact JSON-RPC objects" {
+test "stringify: compact JSON-RPC requests" {
     var bytes: [512]u8 = undefined;
     var scratch_owner: mem.ScratchOwner = .initBuffer(&bytes);
     const s = scratch_owner.scratch();
@@ -167,7 +167,7 @@ test "requests serialize as compact JSON-RPC objects" {
     );
 }
 
-test "parseResult accepts what cJSON accepted" {
+test "parseResult: replies cJSON accepted" {
     var bytes: [4096]u8 = undefined;
     var scratch_owner: mem.ScratchOwner = .initBuffer(&bytes);
     const s = scratch_owner.scratch();
@@ -185,7 +185,7 @@ test "parseResult accepts what cJSON accepted" {
     try testing.expectError(error.RequestFailed, parseResult(s, ""));
 }
 
-test "NO_PROXY matches hosts and domain suffixes" {
+test "noProxy: hosts and domain suffixes" {
     try testing.expect(noProxy("*", "node.example"));
     try testing.expect(noProxy("localhost, .example.com", "rpc.example.com"));
     try testing.expect(noProxy("example.com", "EXAMPLE.com"));
@@ -193,7 +193,7 @@ test "NO_PROXY matches hosts and domain suffixes" {
     try testing.expect(!noProxy("", "127.0.0.1"));
 }
 
-test "URLs without a scheme are http" {
+test "parseUrl: no scheme means http" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const local = parseUrl(arena.allocator(), "127.0.0.1:8545").?;

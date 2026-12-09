@@ -143,7 +143,7 @@ fn bump(
     return items[0..n];
 }
 
-test "scratch fails when full and is reusable after reset" {
+test "Scratch: full buffer and reuse after reset" {
     var bytes: [64]u8 align(8) = undefined;
     var owner: ScratchOwner = .initBuffer(&bytes);
     const s = owner.scratch();
@@ -158,7 +158,7 @@ test "scratch fails when full and is reusable after reset" {
     try std.testing.expect(std.mem.isAligned(@intFromPtr(words.ptr), @alignOf(u64)));
 }
 
-test "static memory honors alignment and holds the scratch buffer" {
+test "Static: aligned allocation and the scratch buffer" {
     var region: [256]u8 = undefined;
     var static_owner: StaticOwner = .init(&region);
     const static = static_owner.static();

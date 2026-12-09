@@ -142,7 +142,7 @@ fn expectEncoding(expected_hex: []const u8, item: Item) !void {
     try std.testing.expectEqualSlices(u8, want, try encode(&item, &out));
 }
 
-test "encodes the examples from the RLP specification" {
+test "encode: examples from the RLP specification" {
     try expectEncoding("83646f67", .{ .bytes = "dog" });
     try expectEncoding("c88363617483646f67", .{ .list = &.{ .{ .bytes = "cat" }, .{ .bytes = "dog" } } });
     try expectEncoding("80", .{ .bytes = "" });
@@ -169,7 +169,7 @@ test "encodes the examples from the RLP specification" {
     try std.testing.expectEqualSlices(u8, &top_byte, try encode(&.{ .uint = 0xff << 248 }, &out));
 }
 
-test "rejects deep nesting and a short output" {
+test "encode: deep nesting and a short output" {
     var nested: [max_depth + 2]Item = undefined;
     nested[0] = .{ .uint = 1 };
     for (nested[1..], 0..) |*item, i| item.* = .{ .list = nested[i .. i + 1] };

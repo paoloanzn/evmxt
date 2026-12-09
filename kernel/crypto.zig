@@ -80,7 +80,7 @@ pub const Secp256k1 = struct {
     }
 };
 
-test "derives the address of a known key" {
+test "Secp256k1: publicKey of a known key and of invalid keys" {
     var region: [1024]u8 = undefined;
     var static_owner: mem.StaticOwner = .init(&region);
     const secp: Secp256k1 = try .init(static_owner.static(), &@splat(7));
@@ -96,7 +96,7 @@ test "derives the address of a known key" {
     try std.testing.expectEqual(null, secp.publicKey(&.{ .bytes = @splat(0xff) }));
 }
 
-test "signatures recover to the signing key" {
+test "Secp256k1: sign is deterministic and recovers the key" {
     var region: [1024]u8 = undefined;
     var static_owner: mem.StaticOwner = .init(&region);
     const secp: Secp256k1 = try .init(static_owner.static(), &@splat(7));
@@ -122,7 +122,7 @@ test "signatures recover to the signing key" {
     try std.testing.expectEqual(signature, secp.sign(&key, &hash).?);
 }
 
-test "keccak256 matches the empty-input digest" {
+test "keccak256: empty input" {
     var expected: eth.Hash = undefined;
     _ = try std.fmt.hexToBytes(&expected, "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470");
     try std.testing.expectEqual(expected, keccak256(""));

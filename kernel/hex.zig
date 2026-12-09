@@ -99,14 +99,14 @@ pub fn readBig(comptime T: type, bytes: []const u8) T {
 
 const testing = std.testing;
 
-test "encode is lowercase with a 0x prefix" {
+test "encode: lowercase with a 0x prefix" {
     const address: [20]u8 = .{ 0xAB, 0x01 } ++ @as([18]u8, @splat(0xff));
     try testing.expectEqualStrings("0xab01ffffffffffffffffffffffffffffffffffff", &encode(20, &address));
     var empty: [2]u8 = undefined;
     try testing.expectEqualStrings("0x", encodeInto(&empty, ""));
 }
 
-test "decode accepts both prefixes, no prefix and odd lengths" {
+test "decode: both prefixes, no prefix and odd lengths" {
     var out: [4]u8 = undefined;
     try testing.expectEqualSlices(u8, &.{ 0x12, 0x34 }, decode("0x1234", &out).?);
     try testing.expectEqualSlices(u8, &.{ 0xab, 0xcd }, decode("0XABcd", &out).?);
@@ -118,14 +118,14 @@ test "decode accepts both prefixes, no prefix and odd lengths" {
     try testing.expectEqual(null, decode("0x0102030405", &out));
 }
 
-test "parseFixed needs the exact length and a lowercase prefix" {
+test "parseFixed: exact length and lowercase prefix" {
     try testing.expectEqualSlices(u8, &.{ 0xde, 0xad }, &parseFixed(2, "0xdead").?);
     try testing.expectEqual(null, parseFixed(2, "0Xdead"));
     try testing.expectEqual(null, parseFixed(2, "0xdea"));
     try testing.expectEqual(null, parseFixed(2, "0xdeadbe"));
 }
 
-test "parseQuantity follows the JSON-RPC rules" {
+test "parseQuantity: JSON-RPC quantity rules" {
     try testing.expectEqual(@as(?u64, 0), parseQuantity(u64, "0x0"));
     try testing.expectEqual(@as(?u64, 0x1a), parseQuantity(u64, "0x1a"));
     try testing.expectEqual(@as(?u64, std.math.maxInt(u64)), parseQuantity(u64, "0xffffffffffffffff"));
@@ -136,7 +136,7 @@ test "parseQuantity follows the JSON-RPC rules" {
     try testing.expectEqual(@as(?u256, 1 << 255), parseQuantity(u256, "0x8" ++ @as([63]u8, @splat('0'))));
 }
 
-test "isData accepts even-length hex only" {
+test "isData: even-length hex only" {
     try testing.expect(isData("0x"));
     try testing.expect(isData("0x00ff"));
     try testing.expect(!isData("0x0"));
