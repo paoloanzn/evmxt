@@ -72,7 +72,7 @@ pub const Ctx = struct {
     io: std.Io,
     secp: crypto.Secp256k1,
     state: *State,
-    rpc: *rpc.Client,
+    rpc: *rpc.HttpClient,
     scratch: Scratch,
     diag: *Diag,
 };
@@ -177,7 +177,7 @@ const handlers = struct {
 
         pub fn run(ctx: Ctx, contract: *const Data) Error!Result {
             const state = ctx.state;
-            if (ctx.rpc.url.len == 0) return ctx.diag.fail("call requires an RPC URL", .{});
+            if (!ctx.rpc.configured()) return ctx.diag.fail("call requires an RPC URL", .{});
             const wallet = if (state.wallet) |*wallet| wallet else return ctx.diag.fail("call requires an active wallet", .{});
             const chain_id = state.chain_id orelse return ctx.diag.fail("call requires chain ID", .{});
             const nonce = state.nonce orelse return ctx.diag.fail("call requires a nonce", .{});
@@ -227,7 +227,7 @@ const handlers = struct {
         pub const no_data = "does not accept data";
 
         pub fn run(ctx: Ctx, _: *const void) Error!Result {
-            if (ctx.rpc.url.len == 0) return ctx.diag.fail("get_chain_id requires an RPC URL", .{});
+            if (!ctx.rpc.configured()) return ctx.diag.fail("get_chain_id requires an RPC URL", .{});
 
             const response = try request(ctx, "eth_chainId", .{}, "Failed to query eth_chainId");
             var bytes: [8]u8 = undefined;
@@ -273,7 +273,7 @@ const handlers = struct {
 
         pub fn run(ctx: Ctx, _: *const void) Error!Result {
             const wallet = ctx.state.wallet orelse return .{ .integer = -1 };
-            if (ctx.rpc.url.len == 0) return ctx.diag.fail("get_nonce requires an RPC URL", .{});
+            if (!ctx.rpc.configured()) return ctx.diag.fail("get_nonce requires an RPC URL", .{});
 
             const address = hex.encode(20, &wallet.address);
             const response = try request(ctx, "eth_getTransactionCount", .{ @as([]const u8, &address), "pending" }, "Failed to query eth_getTransactionCount");
@@ -326,7 +326,7 @@ const handlers = struct {
 
         pub fn run(ctx: Ctx, _: *const void) Error!Result {
             const wallet = ctx.state.wallet orelse return ctx.diag.fail("get_balance requires an active wallet", .{});
-            if (ctx.rpc.url.len == 0) return ctx.diag.fail("get_balance requires an RPC URL", .{});
+            if (!ctx.rpc.configured()) return ctx.diag.fail("get_balance requires an RPC URL", .{});
 
             const address = hex.encode(20, &wallet.address);
             const response = try request(ctx, "eth_getBalance", .{ @as([]const u8, &address), "latest" }, "eth_getBalance RPC request failed");
@@ -344,7 +344,7 @@ const handlers = struct {
         pub const copy = copyCall;
 
         pub fn run(ctx: Ctx, contract: *const Data) Error!Result {
-            if (ctx.rpc.url.len == 0) return ctx.diag.fail("eth_call requires an RPC URL", .{});
+            if (!ctx.rpc.configured()) return ctx.diag.fail("eth_call requires an RPC URL", .{});
 
             const CallObject = struct { to: []const u8, data: []const u8, from: ?[]const u8 = null };
             const to = hex.encode(20, &contract.to);

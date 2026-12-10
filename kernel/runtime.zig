@@ -81,7 +81,7 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
         .results = undefined,
     };
     defer executor.state.deinit();
-    executor.rpc.init(heap, io, rpc_url, environ);
+    executor.rpc.transport.init(heap, io, rpc_url, environ);
     defer executor.rpc.deinit();
 
     // Everything sized once comes from static memory, before the first Op.
@@ -155,7 +155,7 @@ const Executor = struct {
     io: std.Io,
     secp: crypto.Secp256k1,
     state: ops.State,
-    rpc: rpc.Client,
+    rpc: rpc.HttpClient,
     diag: ops.Diag = .{},
     /// The op thread frees each copied Op once it has run.
     requests: Requests,
