@@ -20,12 +20,12 @@ pub fn fail(message: *ErrorMessage, comptime format: []const u8, args: anytype) 
 
 test "ErrorMessage: fail records the text" {
     var message: ErrorMessage = .{};
-    try std.testing.expectError(error.OperationFailed, message.fail("{s} requires {d}", .{ "call", 2 }));
+    try std.testing.expectEqual(error.OperationFailed, message.fail("{s} requires {d}", .{ "call", 2 }));
     try std.testing.expectEqualStrings("call requires 2", message.text);
 }
 
 test "ErrorMessage: a long message is truncated to the buffer" {
     var message: ErrorMessage = .{};
-    _ = message.fail("{s}", .{@as([4096]u8, @splat('x'))});
+    try std.testing.expectEqual(error.OperationFailed, message.fail("{s}", .{@as([4096]u8, @splat('x'))}));
     try std.testing.expectEqual(message.buffer.len, message.text.len);
 }
