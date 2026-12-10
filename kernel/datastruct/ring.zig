@@ -8,7 +8,7 @@
 //! the producer waits only while unfreed frames hold more than half of it.
 
 const std = @import("std");
-const Bump = @import("bump.zig").Bump;
+const FixedBufferAllocator = std.heap.FixedBufferAllocator;
 
 pub const Ring = struct {
     buffer: []align(alignment.toByteUnits()) u8,
@@ -30,7 +30,7 @@ pub const Ring = struct {
     /// A frame being filled. The producer allocates from `bump`.
     pub const Frame = struct {
         start: u64,
-        bump: Bump,
+        bump: FixedBufferAllocator,
     };
 
     pub fn init(buffer: []align(alignment.toByteUnits()) u8) Ring {

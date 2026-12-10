@@ -31,7 +31,7 @@ fn derive(l: Lua) extension.Error!c_int {
     var static_owner: kernel.mem.Bump = .init(&region);
     var seed: [32]u8 = undefined;
     std.Io.Threaded.global_single_threaded.io().random(&seed);
-    const secp = crypto.Secp256k1.init(.{ .bump = &static_owner }, &seed) catch return invalidKey(l);
+    const secp = crypto.Secp256k1.init(.init(&static_owner), &seed) catch return invalidKey(l);
     defer secp.deinit();
 
     const public_key = secp.publicKey(&key) orelse return invalidKey(l);

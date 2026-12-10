@@ -14,8 +14,10 @@
 //!   known in advance (the Lua VM, the HTTP client). Operation handlers never
 //!   get one.
 //!
-//! Static and Scratch are typed handles to the allocator that owns their memory.
-//! Only the code holding the allocator can reset it.
+//! Static and Scratch are handles on a `Bump` that holds their memory.
+//! Allocating through one is a direct pointer bump, with no call through the
+//! `std.mem.Allocator` interface. Whoever declares the Bump owns the memory
+//! and resets it; by convention, everything else only allocates.
 //!
 //! Scratch crosses threads in the frames of a `Channel` (kernel/datastruct).
 //! One thread fills frames in order and another frees them in the same
@@ -25,8 +27,9 @@
 //! that already holds a tier hands one to the std APIs that need it.
 
 const std = @import("std");
-const bump = @import("datastruct/bump.zig");
-pub const Bump = bump.Bump;
+
+/// A fixed buffer that allocations move through and only a reset frees.
+pub const Bump = std.heap.FixedBufferAllocator;
 
 /// The main thread copies each operation out of Lua into this ring, and the
 /// op thread frees the copy once the operation has run.
@@ -56,8 +59,12 @@ pub const Static = struct {
 
     pub const Error = error{StaticFull};
 
+    pub fn init(owner: *Bump) Static {
+        return .{ .bump = owner };
+    }
+
     pub fn alloc(s: Static, comptime T: type, n: usize) Error![]T {
-        return bump.alignedAlloc(s.bump, T, .of(T), n) orelse error.StaticFull;
+        return bump(s.bump, T, .of(T), n) orelse error.StaticFull;
     }
 
     /// For C libraries that want more alignment than `T` has.
@@ -67,7 +74,7 @@ pub const Static = struct {
         comptime alignment: std.mem.Alignment,
         n: usize,
     ) Error![]align(alignment.toByteUnits()) T {
-        return bump.alignedAlloc(s.bump, T, alignment, n) orelse error.StaticFull;
+        return bump(s.bump, T, alignment, n) orelse error.StaticFull;
     }
 };
 
@@ -83,7 +90,7 @@ pub const Scratch = struct {
     }
 
     pub fn alloc(s: Scratch, comptime T: type, n: usize) Error![]T {
-        return bump.alignedAlloc(s.bump, T, .of(T), n) orelse error.ScratchFull;
+        return bump(s.bump, T, .of(T), n) orelse error.ScratchFull;
     }
 
     /// For std APIs that take an allocator. Their OutOfMemory means the
@@ -99,6 +106,22 @@ pub const Scratch = struct {
 pub const Heap = struct {
     gpa: std.mem.Allocator,
 };
+
+/// The allocation path of Static and Scratch: a direct call into the bump
+/// allocator, which the compiler can inline.
+fn bump(
+    b: *Bump,
+    comptime T: type,
+    comptime alignment: std.mem.Alignment,
+    n: usize,
+) ?[]align(alignment.toByteUnits()) T {
+    const size = std.math.mul(usize, @sizeOf(T), n) catch return null;
+    // Also keeps the allocator's end index from overflowing.
+    if (size > b.buffer.len) return null;
+    const ptr = Bump.alloc(b, size, alignment, 0) orelse return null;
+    const items: [*]align(alignment.toByteUnits()) T = @ptrCast(@alignCast(ptr));
+    return items[0..n];
+}
 
 test "Scratch: size" {
     // Handles are passed by value on every hot path: one pointer each.
@@ -125,7 +148,7 @@ test "Scratch: full buffer and reuse after reset" {
 test "Static: aligned allocation and the scratch buffer" {
     var region: [256]u8 = undefined;
     var static_owner: Bump = .init(&region);
-    const static: Static = .{ .bump = &static_owner };
+    const static: Static = .init(&static_owner);
 
     _ = try static.alloc(u8, 1);
     const block = try static.alignedAlloc(u8, .@"64", 16);

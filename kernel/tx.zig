@@ -119,7 +119,7 @@ test "encodeSigned: same bytes as the C kernel" {
     const s = mem.Scratch.init(&scratch_owner);
     var region: [1024]u8 = undefined;
     var static_owner: mem.Bump = .init(&region);
-    const secp: crypto.Secp256k1 = try .init(.{ .bump = &static_owner }, &@splat(7));
+    const secp: crypto.Secp256k1 = try .init(.init(&static_owner), &@splat(7));
     defer secp.deinit();
 
     var key: eth.PrivateKey = .{ .bytes = undefined };
