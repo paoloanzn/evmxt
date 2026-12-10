@@ -10,13 +10,12 @@ pub const crypto = @import("crypto/main.zig");
 pub const eth = @import("eth.zig");
 pub const hex = @import("hex.zig");
 pub const lua = @import("lua/main.zig");
-pub const mem = @import("mem.zig");
 
 pub fn main(init: std.process.Init) u8 {
     const io = init.io;
-    const heap: mem.Heap = .{ .gpa = init.gpa };
+    const gpa = init.gpa;
 
-    const config = Lua.init(&heap) orelse {
+    const config = Lua.init(&gpa) orelse {
         runtime.printError(io, "Failed to create Lua state", .{});
         return 1;
     };
@@ -37,7 +36,7 @@ pub fn main(init: std.process.Init) u8 {
     }
     // The configuration state stays open while the runtime borrows the URL.
     const rpc_url = config.toString(-1).?;
-    return if (runtime.run(io, &heap, init.environ_map, rpc_url)) 0 else 1;
+    return if (runtime.run(io, gpa, init.environ_map, rpc_url)) 0 else 1;
 }
 
 test {
@@ -46,7 +45,8 @@ test {
     _ = @import("datastruct/main.zig");
     _ = hex;
     _ = @import("lua_abi.zig");
-    _ = mem;
+    _ = @import("Scratch.zig");
+    _ = @import("Static.zig");
     _ = @import("ops.zig");
     _ = @import("protocol.zig");
     _ = @import("rlp.zig");

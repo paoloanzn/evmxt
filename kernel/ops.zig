@@ -11,7 +11,7 @@
 //! and `run`. The `Request` union and both dispatches are built from those
 //! blocks, so an Op without one does not compile.
 //!
-//! Handlers use Scratch only: Ctx has no Heap and no Lua on purpose.
+//! Handlers use Scratch only: Ctx has no gpa and no Lua on purpose.
 
 const std = @import("std");
 const crypto = @import("crypto/main.zig");
@@ -19,12 +19,11 @@ const eth = @import("eth.zig");
 const hex = @import("hex.zig");
 const lua = @import("lua/main.zig");
 const lua_abi = @import("lua_abi.zig");
-const mem = @import("mem.zig");
 const rpc = @import("rpc/main.zig");
 const tx = @import("tx.zig");
 
 const Lua = lua.Lua;
-const Scratch = mem.Scratch;
+const Scratch = @import("Scratch.zig");
 
 pub const Op = @import("protocol.zig").Op;
 

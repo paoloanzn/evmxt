@@ -23,12 +23,12 @@ jobs:
         run: shellcheck -s sh tests/*.sh
 
       - name: Keep the heap out of the operation code
-        # Operations only get scratch memory; see kernel/mem.zig.
+        # Operations only get scratch memory; see kernel/Scratch.zig.
         run: |
-          if grep -n 'std\.heap' kernel/ops.zig kernel/abi.zig kernel/lua_abi.zig \
-              kernel/tx.zig kernel/rlp.zig kernel/hex.zig kernel/crypto/main.zig \
-              kernel/crypto/Secp256k1.zig; then
-            echo "error: the files above must not use std.heap" >&2
+          if grep -nE 'std\.heap\.(page_allocator|c_allocator|raw_c_allocator|smp_allocator|wasm_allocator|ArenaAllocator|DebugAllocator|GeneralPurposeAllocator)|std\.mem\.Allocator' \
+              kernel/ops.zig kernel/abi.zig kernel/lua_abi.zig kernel/tx.zig kernel/rlp.zig \
+              kernel/hex.zig kernel/crypto/main.zig kernel/crypto/Secp256k1.zig; then
+            echo "error: the files above must not use a heap allocator" >&2
             exit 1
           fi
 

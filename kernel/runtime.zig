@@ -24,13 +24,26 @@ const std = @import("std");
 const crypto = @import("crypto/main.zig");
 const datastruct = @import("datastruct/main.zig");
 const lua = @import("lua/main.zig");
-const mem = @import("mem.zig");
 const ops = @import("ops.zig");
 const rpc = @import("rpc/main.zig");
+const Static = @import("Static.zig");
 
 const Lua = lua.Lua;
 
 const program_path = "program.lua";
+
+/// The main thread copies each operation out of Lua into this ring, and the
+/// op thread frees the copy once the operation has run.
+const request_ring_size = 1024 * 1024;
+
+/// The op thread runs each operation in a frame of this ring (its working
+/// memory and reply), and the main thread frees it once the result is in Lua.
+const result_ring_size = 3 * 1024 * 1024;
+
+/// The static region, reserved in the program image (.bss). Pages that are
+/// never touched cost nothing.
+const static_size = request_ring_size + result_ring_size + 128 * 1024;
+var static_region: [static_size]u8 align(std.heap.page_size_min) = undefined;
 
 /// Print one error line to stderr.
 pub fn printError(io: std.Io, comptime format: []const u8, args: anytype) void {
@@ -41,8 +54,8 @@ pub fn printError(io: std.Io, comptime format: []const u8, args: anytype) void {
 }
 
 /// Run program.lua; false if loading it, an operation or main fails.
-pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Environ.Map, rpc_url: [:0]const u8) bool {
-    const vm = Lua.init(heap) orelse {
+pub fn run(io: std.Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, rpc_url: [:0]const u8) bool {
+    const vm = Lua.init(&gpa) orelse {
         printError(io, "(c) error: Failed to create Lua state", .{});
         return false;
     };
@@ -81,20 +94,20 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
         .results = undefined,
     };
     defer executor.state.deinit();
-    executor.rpc.transport.init(heap, io, rpc_url, environ);
+    executor.rpc.transport.init(gpa, io, rpc_url, environ);
     defer executor.rpc.deinit();
 
     // Everything sized once comes from static memory, before the first Op.
-    var static_owner: mem.Bump = .init(mem.programRegion());
-    const static: mem.Static = .init(&static_owner);
+    var static_owner: std.heap.FixedBufferAllocator = .init(&static_region);
+    const static: Static = .init(&static_owner);
     var seed: [32]u8 = undefined;
     io.random(&seed);
     executor.secp = crypto.Secp256k1.init(static, &seed) catch return staticFull(io);
     defer executor.secp.deinit();
     const requests = static.alloc(Requests.Item, max_pending) catch return staticFull(io);
     const results = static.alloc(Results.Item, max_pending) catch return staticFull(io);
-    executor.requests = .init(static.alignedAlloc(u8, datastruct.Ring.alignment, mem.request_ring_size) catch return staticFull(io), requests);
-    executor.results = .init(static.alignedAlloc(u8, datastruct.Ring.alignment, mem.result_ring_size) catch return staticFull(io), results);
+    executor.requests = .init(static.alignedAlloc(u8, datastruct.Ring.alignment, request_ring_size) catch return staticFull(io), requests);
+    executor.results = .init(static.alignedAlloc(u8, datastruct.Ring.alignment, result_ring_size) catch return staticFull(io), results);
     // Requests and results can hold private keys.
     defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(requests));
     defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(results));

@@ -7,7 +7,7 @@
 
 const std = @import("std");
 const eth = @import("eth.zig");
-const Scratch = @import("mem.zig").Scratch;
+const Scratch = @import("Scratch.zig");
 
 /// Bounds the recursion when values come from untrusted input. The root
 /// arguments are at depth 1.

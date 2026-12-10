@@ -3,10 +3,9 @@
 //! the network for a fake at no runtime cost.
 
 const std = @import("std");
-const mem = @import("../mem.zig");
 const rpc = @import("main.zig");
 
-const Scratch = mem.Scratch;
+const Scratch = @import("../Scratch.zig");
 
 /// A client that sends requests with `Transport`, which needs:
 ///
@@ -144,8 +143,8 @@ const Minimal = struct {
 
 test "Client: call sends a JSON-RPC request and returns its result" {
     var bytes: [1024]u8 = undefined;
-    var scratch_owner: mem.Bump = .init(&bytes);
-    const s = mem.Scratch.init(&scratch_owner);
+    var scratch_owner: std.heap.FixedBufferAllocator = .init(&bytes);
+    const s = Scratch.init(&scratch_owner);
 
     var client: Client(Fake) = .{ .transport = .{ .reply = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x1\"}" } };
     defer client.deinit();
@@ -171,8 +170,8 @@ test "Client: optional transport capabilities" {
 
 test "stringify: compact JSON-RPC requests" {
     var bytes: [512]u8 = undefined;
-    var scratch_owner: mem.Bump = .init(&bytes);
-    const s = mem.Scratch.init(&scratch_owner);
+    var scratch_owner: std.heap.FixedBufferAllocator = .init(&bytes);
+    const s = Scratch.init(&scratch_owner);
     const address: [6]u8 = "0xabcd".*;
 
     try testing.expectEqualStrings(
@@ -189,8 +188,8 @@ test "stringify: compact JSON-RPC requests" {
 
 test "parseResult: replies cJSON accepted" {
     var bytes: [4096]u8 = undefined;
-    var scratch_owner: mem.Bump = .init(&bytes);
-    const s = mem.Scratch.init(&scratch_owner);
+    var scratch_owner: std.heap.FixedBufferAllocator = .init(&bytes);
+    const s = Scratch.init(&scratch_owner);
 
     try testing.expectEqualStrings("0x1", try parseResult(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x1\"}"));
     try testing.expectEqualStrings("0x1", try parseResult(s, " {\"result\":\"0x\\u0031\"} trailing"));

@@ -1,15 +1,14 @@
 //! The HTTP(S) transport for rpc.Client: POSTs each request body to the
 //! node at the configured URL.
 //!
-//! It is created once at startup (Heap tier): its connections and TLS state
+//! It is created once at startup, on the gpa: its connections and TLS state
 //! are reused between requests. Each reply lives in the calling operation's
 //! scratch memory.
 
 const std = @import("std");
-const mem = @import("../mem.zig");
 const rpc = @import("main.zig");
 
-const Scratch = mem.Scratch;
+const Scratch = @import("../Scratch.zig");
 
 const Http = @This();
 
@@ -25,12 +24,12 @@ arena: std.heap.ArenaAllocator,
 /// usual environment variables unless NO_PROXY covers the node's host.
 /// Only http URLs use it: std.http in Zig 0.17 does not start TLS inside
 /// a CONNECT tunnel, so https URLs always connect directly.
-pub fn init(h: *Http, heap: *const mem.Heap, io: std.Io, url: [:0]const u8, environ: *const std.process.Environ.Map) void {
+pub fn init(h: *Http, gpa: std.mem.Allocator, io: std.Io, url: [:0]const u8, environ: *const std.process.Environ.Map) void {
     h.* = .{
         .url = url,
         .uri = null,
-        .http = .{ .allocator = heap.gpa, .io = io },
-        .arena = .init(heap.gpa),
+        .http = .{ .allocator = gpa, .io = io },
+        .arena = .init(gpa),
     };
     h.uri = parseUrl(h.arena.allocator(), url);
     const uri = h.uri orelse return;

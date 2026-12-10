@@ -11,12 +11,11 @@ const std = @import("std");
 const abi = @import("abi.zig");
 const hex = @import("hex.zig");
 const lua = @import("lua/main.zig");
-const mem = @import("mem.zig");
 const Diag = @import("ops.zig").Diag;
 
 const Lua = lua.Lua;
 const Integer = lua.Integer;
-const Scratch = mem.Scratch;
+const Scratch = @import("Scratch.zig");
 const Value = abi.Value;
 
 /// Type tags shared with lua-lib/compiler.lua.
@@ -272,15 +271,15 @@ const Reader = struct {
 
 /// Run `code`, which returns a Call, and encode it.
 fn testEncode(code: [:0]const u8, diag: *Diag) ![]u8 {
-    var heap: mem.Heap = .{ .gpa = std.testing.allocator };
-    const vm = Lua.init(&heap) orelse return error.OutOfMemory;
+    const gpa = std.testing.allocator;
+    const vm = Lua.init(&gpa) orelse return error.OutOfMemory;
     defer vm.close();
     try std.testing.expect(vm.loadString(code) and vm.pcall(0, 1));
 
     var buffer: [4096]u8 = undefined;
-    var scratch_owner: mem.Bump = .init(&buffer);
+    var scratch_owner: std.heap.FixedBufferAllocator = .init(&buffer);
     const top = vm.getTop();
-    const calldata = try encodeCall(vm, -1, mem.Scratch.init(&scratch_owner), diag);
+    const calldata = try encodeCall(vm, -1, Scratch.init(&scratch_owner), diag);
     try std.testing.expectEqual(top, vm.getTop());
     // The scratch buffer is on this frame's stack, so hand back a copy.
     return std.testing.allocator.dupe(u8, calldata);

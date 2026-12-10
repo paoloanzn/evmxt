@@ -2,7 +2,7 @@
 //! digits after a "0x" prefix.
 
 const std = @import("std");
-const Scratch = @import("mem.zig").Scratch;
+const Scratch = @import("Scratch.zig");
 
 const digits = "0123456789abcdef";
 

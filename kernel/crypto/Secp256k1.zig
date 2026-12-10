@@ -5,7 +5,7 @@ const std = @import("std");
 const c = @import("c");
 const crypto = @import("main.zig");
 const eth = @import("../eth.zig");
-const mem = @import("../mem.zig");
+const Static = @import("../Static.zig");
 
 const Signature = crypto.Signature;
 
@@ -18,7 +18,7 @@ const flags = c.SECP256K1_CONTEXT_NONE;
 /// The context takes a few hundred bytes of static memory, aligned as the
 /// library requires. `seed` randomizes it, which blinds the secret-key
 /// computations against side channels; signatures do not depend on it.
-pub fn init(static: mem.Static, seed: *const [32]u8) mem.Static.Error!Secp256k1 {
+pub fn init(static: Static, seed: *const [32]u8) Static.Error!Secp256k1 {
     const memory = try static.alignedAlloc(u8, .@"16", c.secp256k1_context_preallocated_size(flags));
     const ctx = c.secp256k1_context_preallocated_create(memory.ptr, flags).?;
     std.debug.assert(c.secp256k1_context_randomize(ctx, seed) == 1);
@@ -67,7 +67,7 @@ pub fn sign(secp: Secp256k1, key: *const eth.PrivateKey, hash: *const eth.Hash) 
 
 test "Secp256k1: publicKey of a known key and of invalid keys" {
     var region: [1024]u8 = undefined;
-    var static_owner: mem.Bump = .init(&region);
+    var static_owner: std.heap.FixedBufferAllocator = .init(&region);
     const secp: Secp256k1 = try .init(.init(&static_owner), &@splat(7));
     defer secp.deinit();
 
@@ -83,7 +83,7 @@ test "Secp256k1: publicKey of a known key and of invalid keys" {
 
 test "Secp256k1: sign is deterministic and recovers the key" {
     var region: [1024]u8 = undefined;
-    var static_owner: mem.Bump = .init(&region);
+    var static_owner: std.heap.FixedBufferAllocator = .init(&region);
     const secp: Secp256k1 = try .init(.init(&static_owner), &@splat(7));
     defer secp.deinit();
 

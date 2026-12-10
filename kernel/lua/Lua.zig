@@ -7,7 +7,6 @@
 const std = @import("std");
 const c = @import("c");
 const lua = @import("main.zig");
-const mem = @import("../mem.zig");
 
 const Integer = lua.Integer;
 const Status = lua.Status;
@@ -17,10 +16,10 @@ const Lua = @This();
 
 L: *c.lua_State,
 
-/// A state whose memory comes from `heap`, with the same panic and warning
-/// handlers as luaL_newstate. `heap` must outlive the state.
-pub fn init(heap: *const mem.Heap) ?Lua {
-    const L = c.lua_newstate(alloc, @constCast(heap), c.luaL_makeseed(null)) orelse return null;
+/// A state whose memory comes from `gpa`, with the same panic and warning
+/// handlers as luaL_newstate. `gpa` must outlive the state.
+pub fn init(gpa: *const std.mem.Allocator) ?Lua {
+    const L = c.lua_newstate(alloc, @constCast(gpa), c.luaL_makeseed(null)) orelse return null;
     _ = c.lua_atpanic(L, panic);
     c.lua_setwarnf(L, warnOff, L);
     return .{ .L = L };
@@ -271,8 +270,7 @@ pub fn raise(l: Lua) noreturn {
 // resize. Shrinking must not fail, which every Zig allocator honors for the
 // remap-or-copy path below in practice; Lua handles a failed grow itself.
 fn alloc(ud: ?*anyopaque, ptr: ?*anyopaque, osize: usize, nsize: usize) callconv(.c) ?*anyopaque {
-    const heap: *const mem.Heap = @ptrCast(@alignCast(ud));
-    const gpa = heap.gpa;
+    const gpa = @as(*const std.mem.Allocator, @ptrCast(@alignCast(ud))).*;
     const alignment: std.mem.Alignment = .@"16";
     const ra = @returnAddress();
 

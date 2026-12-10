@@ -28,7 +28,7 @@ fn derive(l: Lua) extension.Error!c_int {
 
     // A context per call, on the stack: derive is rare and the context small.
     var region: [1024]u8 align(16) = undefined;
-    var static_owner: kernel.mem.Bump = .init(&region);
+    var static_owner: std.heap.FixedBufferAllocator = .init(&region);
     var seed: [32]u8 = undefined;
     std.Io.Threaded.global_single_threaded.io().random(&seed);
     const secp = crypto.Secp256k1.init(.init(&static_owner), &seed) catch return invalidKey(l);
