@@ -43,6 +43,7 @@ pub fn main(init: std.process.Init) u8 {
 test {
     _ = @import("abi.zig");
     _ = crypto;
+    _ = @import("datastruct/main.zig");
     _ = hex;
     _ = @import("lua_abi.zig");
     _ = mem;

@@ -151,8 +151,8 @@ const testing = std.testing;
 
 test "stringify: compact JSON-RPC requests" {
     var bytes: [512]u8 = undefined;
-    var scratch_owner: mem.ScratchOwner = .initBuffer(&bytes);
-    const s = scratch_owner.scratch();
+    var scratch_owner: mem.Bump = .init(&bytes);
+    const s = mem.Scratch.init(&scratch_owner);
     const address: [6]u8 = "0xabcd".*;
 
     try testing.expectEqualStrings(
@@ -169,8 +169,8 @@ test "stringify: compact JSON-RPC requests" {
 
 test "parseResult: replies cJSON accepted" {
     var bytes: [4096]u8 = undefined;
-    var scratch_owner: mem.ScratchOwner = .initBuffer(&bytes);
-    const s = scratch_owner.scratch();
+    var scratch_owner: mem.Bump = .init(&bytes);
+    const s = mem.Scratch.init(&scratch_owner);
 
     try testing.expectEqualStrings("0x1", try parseResult(s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x1\"}"));
     try testing.expectEqualStrings("0x1", try parseResult(s, " {\"result\":\"0x\\u0031\"} trailing"));
