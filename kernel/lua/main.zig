@@ -1,10 +1,12 @@
 //! The parts of the Lua C API that the kernel and lua-lib/extensions use:
-//! `Lua`, a thin typed wrapper over a state, and the types it works with.
+//! `Lua`, a thin typed wrapper over a state, and the types it works with;
+//! and `codec`, which converts operation inputs and results.
 
 const std = @import("std");
 const c = @import("c");
 
 pub const Lua = @import("Lua.zig");
+pub const codec = @import("codec.zig");
 
 pub const Integer = c.lua_Integer;
 pub const max_integer: Integer = std.math.maxInt(Integer);
@@ -31,4 +33,5 @@ pub const Status = enum(c_int) {
 
 test {
     _ = Lua;
+    _ = codec;
 }

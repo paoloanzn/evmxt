@@ -33,7 +33,7 @@ jobs:
             exit 1
           fi
           if grep -rnE 'std\.mem\.Allocator' kernel lua-lib/extensions --include='*.zig' \
-              | grep -vE '^kernel/(main|runtime|Scratch|Static)\.zig:|^kernel/lua/Lua\.zig:|^kernel/rpc/Http\.zig:'; then
+              | grep -vE '^kernel/(main|runtime|Scratch|Static)\.zig:|^kernel/(lua/Lua|rpc/Http|evm/Machine)\.zig:'; then
             echo "error: only startup code may take a std.mem.Allocator" >&2
             exit 1
           fi

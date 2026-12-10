@@ -7,9 +7,13 @@ const Lua = lua.Lua;
 
 // The kernel code lua-lib/extensions reuses, through the "kernel" module.
 pub const crypto = @import("crypto/main.zig");
-pub const eth = @import("eth.zig");
+pub const evm = @import("evm/main.zig");
 pub const hex = @import("hex.zig");
 pub const lua = @import("lua/main.zig");
+
+/// The chain program.lua runs against.
+pub const Machine = evm.Machine;
+const Runtime = runtime.Runtime(Machine);
 
 pub fn main(init: std.process.Init) u8 {
     const io = init.io;
@@ -36,21 +40,19 @@ pub fn main(init: std.process.Init) u8 {
     }
     // The configuration state stays open while the runtime borrows the URL.
     const rpc_url = config.toString(-1).?;
-    return if (runtime.run(io, gpa, init.environ_map, rpc_url)) 0 else 1;
+    return if (Runtime.run(io, gpa, .{ .rpc_url = rpc_url, .environ = init.environ_map })) 0 else 1;
 }
 
 test {
-    _ = @import("abi.zig");
     _ = crypto;
     _ = @import("datastruct/main.zig");
+    _ = @import("ErrorMessage.zig");
+    _ = evm;
     _ = hex;
-    _ = @import("lua_abi.zig");
+    _ = lua;
+    _ = @import("protocol.zig");
+    _ = @import("rpc/main.zig");
+    _ = runtime;
     _ = @import("Scratch.zig");
     _ = @import("Static.zig");
-    _ = @import("ops.zig");
-    _ = @import("protocol.zig");
-    _ = @import("rlp.zig");
-    _ = @import("rpc/main.zig");
-    _ = @import("tx.zig");
-    _ = runtime;
 }

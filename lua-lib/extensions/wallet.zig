@@ -7,7 +7,7 @@ const builtin = @import("builtin");
 const extension = @import("extensions.zig");
 const kernel = extension.kernel;
 const crypto = kernel.crypto;
-const eth = kernel.eth;
+const eth = kernel.evm.eth;
 const hex = kernel.hex;
 
 const Lua = extension.Lua;
@@ -36,7 +36,7 @@ fn derive(l: Lua) extension.Error!c_int {
 
     const public_key = secp.publicKey(&key) orelse return invalidKey(l);
     l.pushString(&hex.encode(64, &public_key));
-    l.pushString(&hex.encode(20, &crypto.address(&public_key)));
+    l.pushString(&hex.encode(20, &eth.address(&public_key)));
     return 2;
 }
 

@@ -23,7 +23,7 @@
 ]]--
 local M = {}
 
--- Type tags read by kernel/lua_abi.zig; distinct from abi.Value's variants.
+-- Type tags read by kernel/evm/lua_abi.zig; distinct from abi.Value's variants.
 local ABI = {
     ADDRESS = 1, BOOL = 2, UINT = 3, INT = 4,
     FIXED_BYTES = 5, BYTES = 6, STRING = 7,
@@ -143,7 +143,7 @@ end
 
 -- Compile types into a value-independent descriptor tree and function selector.
 -- Arrays have element/length fields; tuples have components; bytesN has size.
--- Array lengths must fit a Lua integer. Nesting is bounded as in kernel/abi.zig.
+-- Array lengths must fit a Lua integer. Nesting is bounded as in kernel/evm/abi.zig.
 function M.compile(name, types)
     assert(type(name) == "string" and name:match("^[a-zA-Z_][a-zA-Z0-9_]*$"),
         "Invalid function name")

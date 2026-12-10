@@ -2,11 +2,11 @@
 //! signed encoding sent with eth_sendRawTransaction.
 
 const std = @import("std");
-const crypto = @import("crypto/main.zig");
+const crypto = @import("../crypto/main.zig");
 const eth = @import("eth.zig");
 const rlp = @import("rlp.zig");
 
-const Scratch = @import("Scratch.zig");
+const Scratch = @import("../Scratch.zig");
 
 /// The byte before the RLP list that marks an EIP-1559 transaction.
 const transaction_type = 0x02;

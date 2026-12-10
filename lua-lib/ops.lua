@@ -44,7 +44,8 @@
 local M = {}
 
 -- Each definition contains { operation name, payload class/type name or nil, index }.
--- `zig build` writes the table from kernel/protocol.zig: add operations there.
+-- `zig build` writes the table from the Machine (kernel/evm/Machine.zig):
+-- add operations there.
 local operation = require("lua-lib.protocol")
 
 ---@class Op

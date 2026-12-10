@@ -1,17 +1,11 @@
-//! Keccak-256 and secp256k1: Ethereum keys, addresses and signatures.
+//! Keccak-256 and secp256k1 keys and signatures.
 
 const std = @import("std");
-const eth = @import("../eth.zig");
 
-pub fn keccak256(data: []const u8) eth.Hash {
-    var hash: eth.Hash = undefined;
+pub fn keccak256(data: []const u8) [32]u8 {
+    var hash: [32]u8 = undefined;
     std.crypto.hash.sha3.Keccak256.hash(data, &hash, .{});
     return hash;
-}
-
-/// The last 20 bytes of the public key's Keccak-256 hash.
-pub fn address(public_key: *const eth.PublicKey) eth.Address {
-    return keccak256(public_key)[12..32].*;
 }
 
 pub const Signature = struct {
@@ -21,9 +15,11 @@ pub const Signature = struct {
 };
 
 pub const Secp256k1 = @import("Secp256k1.zig");
+pub const PrivateKey = Secp256k1.PrivateKey;
+pub const PublicKey = Secp256k1.PublicKey;
 
 test "keccak256: empty input" {
-    var expected: eth.Hash = undefined;
+    var expected: [32]u8 = undefined;
     _ = try std.fmt.hexToBytes(&expected, "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470");
     try std.testing.expectEqual(expected, keccak256(""));
 }

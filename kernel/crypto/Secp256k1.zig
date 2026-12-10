@@ -4,7 +4,6 @@
 const std = @import("std");
 const c = @import("c");
 const crypto = @import("main.zig");
-const eth = @import("../eth.zig");
 const Static = @import("../Static.zig");
 
 const Signature = crypto.Signature;
@@ -12,6 +11,18 @@ const Signature = crypto.Signature;
 const Secp256k1 = @This();
 
 ctx: *c.secp256k1_context,
+
+/// A secret key. Wipe it once it is no longer needed.
+pub const PrivateKey = struct {
+    bytes: [32]u8,
+
+    pub fn wipe(key: *PrivateKey) void {
+        std.crypto.secureZero(u8, &key.bytes);
+    }
+};
+
+/// An uncompressed public key without its 0x04 prefix: x then y.
+pub const PublicKey = [64]u8;
 
 const flags = c.SECP256K1_CONTEXT_NONE;
 
@@ -30,8 +41,8 @@ pub fn deinit(secp: Secp256k1) void {
 }
 
 /// A random valid key from fresh system entropy.
-pub fn generateKey(secp: Secp256k1, io: std.Io) std.Io.RandomSecureError!eth.PrivateKey {
-    var key: eth.PrivateKey = undefined;
+pub fn generateKey(secp: Secp256k1, io: std.Io) std.Io.RandomSecureError!PrivateKey {
+    var key: PrivateKey = undefined;
     errdefer key.wipe();
     while (true) {
         try io.randomSecure(&key.bytes);
@@ -40,7 +51,7 @@ pub fn generateKey(secp: Secp256k1, io: std.Io) std.Io.RandomSecureError!eth.Pri
 }
 
 /// Null when the key is zero or not below the curve order.
-pub fn publicKey(secp: Secp256k1, key: *const eth.PrivateKey) ?eth.PublicKey {
+pub fn publicKey(secp: Secp256k1, key: *const PrivateKey) ?PublicKey {
     var point: c.secp256k1_pubkey = undefined;
     if (c.secp256k1_ec_pubkey_create(secp.ctx, &point, &key.bytes) != 1) return null;
     var serialized: [65]u8 = undefined;
@@ -50,7 +61,7 @@ pub fn publicKey(secp: Secp256k1, key: *const eth.PrivateKey) ?eth.PublicKey {
 }
 
 /// A deterministic (RFC 6979) signature, or null for an invalid key.
-pub fn sign(secp: Secp256k1, key: *const eth.PrivateKey, hash: *const eth.Hash) ?Signature {
+pub fn sign(secp: Secp256k1, key: *const PrivateKey, hash: *const [32]u8) ?Signature {
     var signature: c.secp256k1_ecdsa_recoverable_signature = undefined;
     if (c.secp256k1_ecdsa_sign_recoverable(secp.ctx, &signature, hash, &key.bytes, null, null) != 1) return null;
     var compact: [64]u8 = undefined;
@@ -65,17 +76,11 @@ pub fn sign(secp: Secp256k1, key: *const eth.PrivateKey, hash: *const eth.Hash) 
     };
 }
 
-test "Secp256k1: publicKey of a known key and of invalid keys" {
+test "Secp256k1: publicKey refuses invalid keys" {
     var region: [1024]u8 = undefined;
     var static_owner: std.heap.FixedBufferAllocator = .init(&region);
     const secp: Secp256k1 = try .init(.init(&static_owner), &@splat(7));
     defer secp.deinit();
-
-    var key: eth.PrivateKey = .{ .bytes = undefined };
-    _ = try std.fmt.hexToBytes(&key.bytes, "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318");
-    var expected: eth.Address = undefined;
-    _ = try std.fmt.hexToBytes(&expected, "2c7536e3605d9c16a7a3d7b1898e529396a65c23");
-    try std.testing.expectEqual(expected, crypto.address(&secp.publicKey(&key).?));
 
     try std.testing.expectEqual(null, secp.publicKey(&.{ .bytes = @splat(0) }));
     try std.testing.expectEqual(null, secp.publicKey(&.{ .bytes = @splat(0xff) }));
@@ -87,7 +92,7 @@ test "Secp256k1: sign is deterministic and recovers the key" {
     const secp: Secp256k1 = try .init(.init(&static_owner), &@splat(7));
     defer secp.deinit();
 
-    const key: eth.PrivateKey = .{ .bytes = @splat(0x42) };
+    const key: PrivateKey = .{ .bytes = @splat(0x42) };
     const hash = crypto.keccak256("evmxt");
     const signature = secp.sign(&key, &hash).?;
 
