@@ -1,6 +1,6 @@
-//! Startup memory: a bump buffer the program allocates from while it starts,
-//! for what is sized once (the scratch rings, a library's context). Nothing
-//! taken from it is ever freed, and when it is full startup fails.
+//! Handle on a bump allocator for startup. It holds buffers sized once, such
+//! as the scratch rings and C library contexts. Allocations are never freed.
+//! Exhaustion returns `error.StaticFull`.
 
 const std = @import("std");
 const FixedBufferAllocator = std.heap.FixedBufferAllocator;

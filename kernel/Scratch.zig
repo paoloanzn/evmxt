@@ -1,6 +1,6 @@
-//! Per-operation memory: a bump buffer, such as a `Ring` frame, that its
-//! owner resets once the operation's result has reached Lua. Nothing taken
-//! from it outlives the operation, and when it is full the operation fails.
+//! Handle on a bump allocator for one operation. Its owner, a `Ring` frame,
+//! resets it after the operation's result reaches Lua; no allocation outlives
+//! the operation. Exhaustion returns `error.ScratchFull`.
 
 const std = @import("std");
 const FixedBufferAllocator = std.heap.FixedBufferAllocator;

@@ -9,8 +9,8 @@
 
 ## Memory
 
-- A function's parameters say what memory it may use: none means stack only, then `Static`, `Scratch`, or `gpa: std.mem.Allocator`.
-- Only startup code takes a `gpa`; operations use `Scratch` only.
+- A function's parameters declare the memory it may allocate: none means stack only; otherwise `Static`, `Scratch`, or `gpa: std.mem.Allocator`.
+- Only startup code receives a `gpa`. Operations receive `Scratch` only.
 
 ## Generic interfaces
 
