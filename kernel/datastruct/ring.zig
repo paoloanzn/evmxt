@@ -52,7 +52,7 @@ pub const Ring = struct {
     /// Producer: close the frame, keeping what it used. Returns its end,
     /// which the consumer passes to `release`.
     pub fn commit(r: *Ring, frame: *const Frame) u64 {
-        r.head = frame.start + alignment.forward(frame.bump.used());
+        r.head = frame.start + alignment.forward(frame.bump.end_index);
         return r.head;
     }
 
@@ -87,14 +87,14 @@ test "Ring: frames are freed in order and never wrap" {
     const io = std.testing.io;
 
     var first = ring.begin().?;
-    _ = first.bump.alloc(u8, 40).?;
-    try std.testing.expect(first.bump.alloc(u8, 32) == null);
+    _ = try first.bump.allocator().alloc(u8, 40);
+    try std.testing.expectError(error.OutOfMemory, first.bump.allocator().alloc(u8, 32));
     const first_end = ring.commit(&first);
     try std.testing.expectEqual(48, first_end);
 
     // 80 bytes are left before the end: the next frame fits.
     var second = ring.begin().?;
-    _ = second.bump.alloc(u8, 64).?;
+    _ = try second.bump.allocator().alloc(u8, 64);
     const second_end = ring.commit(&second);
     try std.testing.expectEqual(112, second_end);
 
@@ -109,6 +109,6 @@ test "Ring: frames are freed in order and never wrap" {
     ring.release(io, second_end);
 
     var third = ring.begin().?;
-    try std.testing.expectEqual(@intFromPtr(&buffer), @intFromPtr(third.bump.alloc(u8, 1).?.ptr));
+    try std.testing.expectEqual(@intFromPtr(&buffer), @intFromPtr((try third.bump.allocator().alloc(u8, 1)).ptr));
     try std.testing.expectEqual(144, ring.commit(&third));
 }

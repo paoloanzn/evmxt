@@ -278,9 +278,9 @@ fn testEncode(code: [:0]const u8, diag: *Diag) ![]u8 {
     try std.testing.expect(vm.loadString(code) and vm.pcall(0, 1));
 
     var buffer: [4096]u8 = undefined;
-    var scratch_owner: mem.ScratchOwner = .initBuffer(&buffer);
+    var scratch_owner: mem.Bump = .init(&buffer);
     const top = vm.getTop();
-    const calldata = try encodeCall(vm, -1, scratch_owner.scratch(), diag);
+    const calldata = try encodeCall(vm, -1, mem.Scratch.init(&scratch_owner), diag);
     try std.testing.expectEqual(top, vm.getTop());
     // The scratch buffer is on this frame's stack, so hand back a copy.
     return std.testing.allocator.dupe(u8, calldata);

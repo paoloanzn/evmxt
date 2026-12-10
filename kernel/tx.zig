@@ -94,8 +94,8 @@ fn envelope(s: Scratch, fields: []const rlp.Item) Error![]u8 {
 
 test "envelope: unsigned fields in EIP-1559 order" {
     var buffer: [256]u8 = undefined;
-    var scratch_owner: mem.ScratchOwner = .initBuffer(&buffer);
-    const s = scratch_owner.scratch();
+    var scratch_owner: mem.Bump = .init(&buffer);
+    const s = mem.Scratch.init(&scratch_owner);
 
     // An all-zero contract deployment on chain 1: nine fields, the last an
     // empty access list.
@@ -115,11 +115,11 @@ test "envelope: unsigned fields in EIP-1559 order" {
 
 test "encodeSigned: same bytes as the C kernel" {
     var buffer: [1024]u8 = undefined;
-    var scratch_owner: mem.ScratchOwner = .initBuffer(&buffer);
-    const s = scratch_owner.scratch();
+    var scratch_owner: mem.Bump = .init(&buffer);
+    const s = mem.Scratch.init(&scratch_owner);
     var region: [1024]u8 = undefined;
-    var static_owner: mem.StaticOwner = .init(&region);
-    const secp: crypto.Secp256k1 = try .init(static_owner.static(), &@splat(7));
+    var static_owner: mem.Bump = .init(&region);
+    const secp: crypto.Secp256k1 = try .init(.{ .bump = &static_owner }, &@splat(7));
     defer secp.deinit();
 
     var key: eth.PrivateKey = .{ .bytes = undefined };

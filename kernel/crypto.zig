@@ -82,8 +82,8 @@ pub const Secp256k1 = struct {
 
 test "Secp256k1: publicKey of a known key and of invalid keys" {
     var region: [1024]u8 = undefined;
-    var static_owner: mem.StaticOwner = .init(&region);
-    const secp: Secp256k1 = try .init(static_owner.static(), &@splat(7));
+    var static_owner: mem.Bump = .init(&region);
+    const secp: Secp256k1 = try .init(.{ .bump = &static_owner }, &@splat(7));
     defer secp.deinit();
 
     var key: eth.PrivateKey = .{ .bytes = undefined };
@@ -98,8 +98,8 @@ test "Secp256k1: publicKey of a known key and of invalid keys" {
 
 test "Secp256k1: sign is deterministic and recovers the key" {
     var region: [1024]u8 = undefined;
-    var static_owner: mem.StaticOwner = .init(&region);
-    const secp: Secp256k1 = try .init(static_owner.static(), &@splat(7));
+    var static_owner: mem.Bump = .init(&region);
+    const secp: Secp256k1 = try .init(.{ .bump = &static_owner }, &@splat(7));
     defer secp.deinit();
 
     const key: eth.PrivateKey = .{ .bytes = @splat(0x42) };

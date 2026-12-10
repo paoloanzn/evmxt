@@ -85,8 +85,8 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
     defer executor.rpc.deinit();
 
     // Everything sized once comes from static memory, before the first Op.
-    var static_owner: mem.StaticOwner = .init(mem.programRegion());
-    const static = static_owner.static();
+    var static_owner: mem.Bump = .init(mem.programRegion());
+    const static: mem.Static = .{ .bump = &static_owner };
     var seed: [32]u8 = undefined;
     io.random(&seed);
     executor.secp = crypto.Secp256k1.init(static, &seed) catch return staticFull(io);

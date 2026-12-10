@@ -14,11 +14,8 @@
 //!   known in advance (the Lua VM, the HTTP client). Operation handlers never
 //!   get one.
 //!
-//! Static and Scratch come in pairs. The `...Owner` holds the memory, and for
-//! Scratch it is the only one that can reset it. Every other function gets
-//! the plain handle, which can allocate and nothing else. Both are handles on
-//! a `Bump` (kernel/datastruct), so allocating is a pointer bump; this file
-//! only sets the policy: the tiers, their sizes and their errors.
+//! Static and Scratch are typed handles to the allocator that owns their memory.
+//! Only the code holding the allocator can reset it.
 //!
 //! Scratch crosses threads in the frames of a `Channel` (kernel/datastruct).
 //! One thread fills frames in order and another frees them in the same
@@ -28,7 +25,8 @@
 //! that already holds a tier hands one to the std APIs that need it.
 
 const std = @import("std");
-const Bump = @import("datastruct/main.zig").Bump;
+const bump = @import("datastruct/bump.zig");
+pub const Bump = bump.Bump;
 
 /// The main thread copies each operation out of Lua into this ring, and the
 /// op thread frees the copy once the operation has run.
@@ -44,7 +42,7 @@ pub const static_size = request_ring_size + result_ring_size + 128 * 1024;
 var program_region: [static_size]u8 align(std.heap.page_size_min) = undefined;
 var program_region_taken = false;
 
-/// The program's static region. Only one `StaticOwner` may hold it.
+/// The program's static region. One allocator owns it.
 pub fn programRegion() []u8 {
     std.debug.assert(!program_region_taken);
     program_region_taken = true;
@@ -59,7 +57,7 @@ pub const Static = struct {
     pub const Error = error{StaticFull};
 
     pub fn alloc(s: Static, comptime T: type, n: usize) Error![]T {
-        return s.bump.alloc(T, n) orelse error.StaticFull;
+        return bump.alignedAlloc(s.bump, T, .of(T), n) orelse error.StaticFull;
     }
 
     /// For C libraries that want more alignment than `T` has.
@@ -69,21 +67,7 @@ pub const Static = struct {
         comptime alignment: std.mem.Alignment,
         n: usize,
     ) Error![]align(alignment.toByteUnits()) T {
-        return s.bump.alignedAlloc(T, alignment, n) orelse error.StaticFull;
-    }
-};
-
-/// Holds a static region and hands out `Static` handles to it.
-pub const StaticOwner = struct {
-    bump: Bump,
-
-    /// `region` is usually `programRegion()`; tests pass a local buffer.
-    pub fn init(region: []u8) StaticOwner {
-        return .{ .bump = .init(region) };
-    }
-
-    pub fn static(owner: *StaticOwner) Static {
-        return .{ .bump = &owner.bump };
+        return bump.alignedAlloc(s.bump, T, alignment, n) orelse error.StaticFull;
     }
 };
 
@@ -94,12 +78,12 @@ pub const Scratch = struct {
     pub const Error = error{ScratchFull};
 
     /// A handle on memory owned elsewhere, such as a `Ring` frame.
-    pub fn init(bump: *Bump) Scratch {
-        return .{ .bump = bump };
+    pub fn init(owner: *Bump) Scratch {
+        return .{ .bump = owner };
     }
 
     pub fn alloc(s: Scratch, comptime T: type, n: usize) Error![]T {
-        return s.bump.alloc(T, n) orelse error.ScratchFull;
+        return bump.alignedAlloc(s.bump, T, .of(T), n) orelse error.ScratchFull;
     }
 
     /// For std APIs that take an allocator. Their OutOfMemory means the
@@ -107,30 +91,6 @@ pub const Scratch = struct {
     /// the latest allocation.
     pub fn allocator(s: Scratch) std.mem.Allocator {
         return s.bump.allocator();
-    }
-};
-
-/// Holds a scratch buffer. Resetting it releases everything at once.
-pub const ScratchOwner = struct {
-    bump: Bump,
-
-    /// Take a buffer of `size` bytes from static memory.
-    pub fn init(static: Static, size: usize) Static.Error!ScratchOwner {
-        return .initBuffer(try static.alloc(u8, size));
-    }
-
-    /// Use `buffer`, which must outlive the owner.
-    pub fn initBuffer(buffer: []u8) ScratchOwner {
-        return .{ .bump = .init(buffer) };
-    }
-
-    pub fn scratch(owner: *ScratchOwner) Scratch {
-        return .init(&owner.bump);
-    }
-
-    /// Every slice taken from this owner's `Scratch` becomes invalid.
-    pub fn reset(owner: *ScratchOwner) void {
-        owner.bump.reset();
     }
 };
 
@@ -149,8 +109,8 @@ test "Scratch: size" {
 
 test "Scratch: full buffer and reuse after reset" {
     var bytes: [64]u8 align(8) = undefined;
-    var owner: ScratchOwner = .initBuffer(&bytes);
-    const s = owner.scratch();
+    var owner: Bump = .init(&bytes);
+    const s = Scratch.init(&owner);
 
     _ = try s.alloc(u8, 48);
     try std.testing.expectError(error.ScratchFull, s.alloc(u8, 32));
@@ -164,15 +124,15 @@ test "Scratch: full buffer and reuse after reset" {
 
 test "Static: aligned allocation and the scratch buffer" {
     var region: [256]u8 = undefined;
-    var static_owner: StaticOwner = .init(&region);
-    const static = static_owner.static();
+    var static_owner: Bump = .init(&region);
+    const static: Static = .{ .bump = &static_owner };
 
     _ = try static.alloc(u8, 1);
     const block = try static.alignedAlloc(u8, .@"64", 16);
     try std.testing.expect(std.mem.isAligned(@intFromPtr(block.ptr), 64));
 
-    var scratch_owner: ScratchOwner = try .init(static, 64);
-    _ = try scratch_owner.scratch().alloc(u8, 64);
-    try std.testing.expectError(error.ScratchFull, scratch_owner.scratch().alloc(u8, 1));
+    var scratch_owner: Bump = .init(try static.alloc(u8, 64));
+    _ = try Scratch.init(&scratch_owner).alloc(u8, 64);
+    try std.testing.expectError(error.ScratchFull, Scratch.init(&scratch_owner).alloc(u8, 1));
     try std.testing.expectError(error.StaticFull, static.alloc(u8, 256));
 }

@@ -89,10 +89,10 @@ test "Channel: values arrive in order with their frames" {
 
     try std.testing.expectEqual(null, try channel.tryReceive(io));
     var first = channel.tryBegin().?;
-    _ = first.bump.alloc(u8, 40).?;
+    _ = try first.bump.allocator().alloc(u8, 40);
     try channel.send(io, &first, 1);
     var second = try channel.begin(io);
-    _ = second.bump.alloc(u8, 64).?;
+    _ = try second.bump.allocator().alloc(u8, 64);
     try channel.send(io, &second, 2);
     // The ring has no room for a third frame until the first is released.
     try std.testing.expect(channel.tryBegin() == null);
@@ -114,10 +114,10 @@ test "Channel: close stops a waiting sender and later sends" {
     const io = std.testing.io;
 
     var frame = try channel.begin(io);
-    _ = frame.bump.alloc(u8, 32).?;
+    _ = try frame.bump.allocator().alloc(u8, 32);
     try channel.send(io, &frame, 1);
     var next = try channel.begin(io);
-    _ = next.bump.alloc(u8, 32).?;
+    _ = try next.bump.allocator().alloc(u8, 32);
     try channel.send(io, &next, 2);
 
     channel.close(io);
