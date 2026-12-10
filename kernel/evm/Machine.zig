@@ -26,7 +26,7 @@ const Machine = @This();
 io: std.Io,
 secp: crypto.Secp256k1,
 node: rpc.HttpClient,
-state: datastruct.Store(keys),
+state: datastruct.Store(.{keys}),
 
 pub const Error = ErrorMessage.Error || Scratch.Error;
 
@@ -296,7 +296,7 @@ fn query(m: *Machine, s: Scratch, message: *ErrorMessage, method: []const u8, pa
 }
 
 test "Machine: every input and result converts to and from Lua" {
-    inline for (comptime std.enums.values(Operation)) |op| {
+    inline for (comptime std.meta.tags(Operation)) |op| {
         _ = codec.shape(Request(op));
         _ = &struct {
             fn push(co: @import("../lua/main.zig").Lua, result: *const Result(op)) void {

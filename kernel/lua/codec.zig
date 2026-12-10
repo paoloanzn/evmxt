@@ -72,9 +72,10 @@ pub fn read(comptime T: type, name: []const u8, co: Lua, op: c_int, s: Scratch, 
     }
     if (!co.isTable(data)) return message.fail("{s} requires " ++ T.expected, .{name});
     var value: T = undefined;
-    inline for (@typeInfo(T).@"struct".fields) |field| {
-        _ = co.rawGetField(data, field.name);
-        @field(value, field.name) = try readField(field.type, co, s) orelse return message.fail(T.invalid, .{});
+    const info = @typeInfo(T).@"struct";
+    inline for (info.field_names, info.field_types) |field_name, Field| {
+        _ = co.rawGetField(data, field_name);
+        @field(value, field_name) = try readField(Field, co, s) orelse return message.fail(T.invalid, .{});
         co.pop(1);
     }
     return value;
@@ -120,10 +121,10 @@ pub fn push(co: Lua, comptime T: type, value: *const T) void {
             co.pushString(value.*);
         },
         .@"struct" => |info| {
-            co.createTable(0, info.fields.len);
-            inline for (info.fields) |field| {
-                push(co, field.type, &@field(value.*, field.name));
-                co.setField(-2, field.name);
+            co.createTable(0, info.field_names.len);
+            inline for (info.field_names, info.field_types) |field_name, Field| {
+                push(co, Field, &@field(value.*, field_name));
+                co.setField(-2, field_name);
             }
         },
         else => @compileError(@typeName(T) ++ " cannot be pushed to Lua"),
@@ -152,11 +153,12 @@ fn checkInput(comptime T: type) void {
         return;
     }
     if (!@hasDecl(T, "lua_class")) @compileError(name ++ " must declare lua_class: Class");
-    inline for (@typeInfo(T).@"struct".fields) |field| switch (@typeInfo(field.type)) {
+    const info = @typeInfo(T).@"struct";
+    inline for (info.field_names, info.field_types) |field_name, Field| switch (@typeInfo(Field)) {
         .bool, .int => {},
-        .array => |array| if (array.child != u8) @compileError(name ++ "." ++ field.name ++ ": arrays must be [N]u8"),
-        .pointer => if (field.type != []const u8) @compileError(name ++ "." ++ field.name ++ ": slices must be []const u8"),
-        else => @compileError(name ++ "." ++ field.name ++ ": unsupported field type " ++ @typeName(field.type)),
+        .array => |array| if (array.child != u8) @compileError(name ++ "." ++ field_name ++ ": arrays must be [N]u8"),
+        .pointer => if (Field != []const u8) @compileError(name ++ "." ++ field_name ++ ": slices must be []const u8"),
+        else => @compileError(name ++ "." ++ field_name ++ ": unsupported field type " ++ @typeName(Field)),
     };
 }
 
