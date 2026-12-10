@@ -94,12 +94,12 @@ pub fn run(io: std.Io, gpa: std.mem.Allocator, environ: *const std.process.Envir
         .results = undefined,
     };
     defer executor.state.deinit();
-    executor.rpc.transport.init(gpa, io, rpc_url, environ);
-    defer executor.rpc.deinit();
 
     // Everything sized once comes from static memory, before the first Op.
     var static_owner: std.heap.FixedBufferAllocator = .init(&static_region);
     const static: Static = .init(&static_owner);
+    executor.rpc.transport.init(gpa, static, io, rpc_url, environ);
+    defer executor.rpc.deinit();
     var seed: [32]u8 = undefined;
     io.random(&seed);
     executor.secp = crypto.Secp256k1.init(static, &seed) catch return staticFull(io);

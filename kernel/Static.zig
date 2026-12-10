@@ -29,6 +29,13 @@ pub fn alignedAlloc(
     return bumpAlloc(s.bump, T, alignment, n) orelse error.StaticFull;
 }
 
+/// For std APIs that take an allocator. Their OutOfMemory means the static
+/// buffer is full. Memory they free is reclaimed only when it is the latest
+/// allocation.
+pub fn allocator(s: Static) std.mem.Allocator {
+    return s.bump.allocator();
+}
+
 /// A direct call into the bump allocator, which the compiler can inline.
 fn bumpAlloc(
     b: *FixedBufferAllocator,
@@ -58,4 +65,5 @@ test "Static: aligned allocation until full" {
     const block = try static.alignedAlloc(u8, .@"64", 16);
     try std.testing.expect(std.mem.isAligned(@intFromPtr(block.ptr), 64));
     try std.testing.expectError(error.StaticFull, static.alloc(u8, 256));
+    try std.testing.expectError(error.OutOfMemory, static.allocator().alloc(u8, 256));
 }

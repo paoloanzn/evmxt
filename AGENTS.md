@@ -9,7 +9,8 @@
 
 ## Memory
 
-- A function's parameters declare the memory it may allocate: none means stack only; otherwise `Static`, `Scratch`, or `gpa: std.mem.Allocator`.
+- `Static`, `Scratch` and `gpa: std.mem.Allocator` are the only allowed allocators. Any other allocator is forbidden; CI enforces it.
+- A function's parameters declare the memory it may allocate: none means stack only.
 - Only startup code receives a `gpa`. Operations receive `Scratch` only.
 
 ## Generic interfaces
