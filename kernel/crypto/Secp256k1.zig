@@ -3,7 +3,7 @@
 
 const std = @import("std");
 const c = @import("c");
-const crypto = @import("../crypto.zig");
+const crypto = @import("main.zig");
 const eth = @import("../eth.zig");
 const mem = @import("../mem.zig");
 

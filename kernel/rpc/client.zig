@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const mem = @import("../mem.zig");
-const rpc = @import("../rpc.zig");
+const rpc = @import("main.zig");
 
 const Scratch = mem.Scratch;
 

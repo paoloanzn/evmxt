@@ -2,7 +2,7 @@
 //! signed encoding sent with eth_sendRawTransaction.
 
 const std = @import("std");
-const crypto = @import("crypto.zig");
+const crypto = @import("crypto/main.zig");
 const eth = @import("eth.zig");
 const rlp = @import("rlp.zig");
 const mem = @import("mem.zig");

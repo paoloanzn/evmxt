@@ -1,7 +1,7 @@
 //! Keccak-256 and secp256k1: Ethereum keys, addresses and signatures.
 
 const std = @import("std");
-const eth = @import("eth.zig");
+const eth = @import("../eth.zig");
 
 pub fn keccak256(data: []const u8) eth.Hash {
     var hash: eth.Hash = undefined;
@@ -20,7 +20,7 @@ pub const Signature = struct {
     s: u256,
 };
 
-pub const Secp256k1 = @import("crypto/Secp256k1.zig");
+pub const Secp256k1 = @import("Secp256k1.zig");
 
 test "keccak256: empty input" {
     var expected: eth.Hash = undefined;

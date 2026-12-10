@@ -14,13 +14,13 @@
 //! Handlers use Scratch only: Ctx has no Heap and no Lua on purpose.
 
 const std = @import("std");
-const crypto = @import("crypto.zig");
+const crypto = @import("crypto/main.zig");
 const eth = @import("eth.zig");
 const hex = @import("hex.zig");
-const lua = @import("lua.zig");
+const lua = @import("lua/main.zig");
 const lua_abi = @import("lua_abi.zig");
 const mem = @import("mem.zig");
-const rpc = @import("rpc.zig");
+const rpc = @import("rpc/main.zig");
 const tx = @import("tx.zig");
 
 const Lua = lua.Lua;

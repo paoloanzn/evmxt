@@ -4,7 +4,7 @@
 const std = @import("std");
 const c = @import("c");
 
-pub const Lua = @import("lua/Lua.zig");
+pub const Lua = @import("Lua.zig");
 
 pub const Integer = c.lua_Integer;
 pub const max_integer: Integer = std.math.maxInt(Integer);

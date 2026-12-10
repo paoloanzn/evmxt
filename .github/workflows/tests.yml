@@ -26,7 +26,7 @@ jobs:
         # Operations only get scratch memory; see kernel/mem.zig.
         run: |
           if grep -n 'std\.heap' kernel/ops.zig kernel/abi.zig kernel/lua_abi.zig \
-              kernel/tx.zig kernel/rlp.zig kernel/hex.zig kernel/crypto.zig \
+              kernel/tx.zig kernel/rlp.zig kernel/hex.zig kernel/crypto/main.zig \
               kernel/crypto/Secp256k1.zig; then
             echo "error: the files above must not use std.heap" >&2
             exit 1

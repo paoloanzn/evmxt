@@ -21,12 +21,12 @@
 //! program ends.
 
 const std = @import("std");
-const crypto = @import("crypto.zig");
+const crypto = @import("crypto/main.zig");
 const datastruct = @import("datastruct/main.zig");
-const lua = @import("lua.zig");
+const lua = @import("lua/main.zig");
 const mem = @import("mem.zig");
 const ops = @import("ops.zig");
-const rpc = @import("rpc.zig");
+const rpc = @import("rpc/main.zig");
 
 const Lua = lua.Lua;
 

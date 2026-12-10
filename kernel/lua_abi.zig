@@ -10,7 +10,7 @@
 const std = @import("std");
 const abi = @import("abi.zig");
 const hex = @import("hex.zig");
-const lua = @import("lua.zig");
+const lua = @import("lua/main.zig");
 const mem = @import("mem.zig");
 const Diag = @import("ops.zig").Diag;
 

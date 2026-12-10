@@ -6,7 +6,7 @@
 
 const std = @import("std");
 const c = @import("c");
-const lua = @import("../lua.zig");
+const lua = @import("main.zig");
 const mem = @import("../mem.zig");
 
 const Integer = lua.Integer;

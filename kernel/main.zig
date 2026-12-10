@@ -6,10 +6,10 @@ const runtime = @import("runtime.zig");
 const Lua = lua.Lua;
 
 // The kernel code lua-lib/extensions reuses, through the "kernel" module.
-pub const crypto = @import("crypto.zig");
+pub const crypto = @import("crypto/main.zig");
 pub const eth = @import("eth.zig");
 pub const hex = @import("hex.zig");
-pub const lua = @import("lua.zig");
+pub const lua = @import("lua/main.zig");
 pub const mem = @import("mem.zig");
 
 pub fn main(init: std.process.Init) u8 {
@@ -50,7 +50,7 @@ test {
     _ = @import("ops.zig");
     _ = @import("protocol.zig");
     _ = @import("rlp.zig");
-    _ = @import("rpc.zig");
+    _ = @import("rpc/main.zig");
     _ = @import("tx.zig");
     _ = runtime;
 }
