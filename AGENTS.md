@@ -2,14 +2,15 @@
 
 ## Code organization
 
-- A file whose main job is one type is that type (`const Name = @This();`) and is named uppercase: `Ring.zig`.
-- Any other file is a namespace and is named lowercase: `hex.zig`. Generic type functions too: `store.zig`.
+- A file whose main job is one type is that type (`const Name = @This();`), named after it in uppercase.
+- Any other file, including one exporting a generic type function, is a namespace named in lowercase.
 - A namespace re-exports its sub-files' types, and its `test` block references each sub-file.
 
 ## Generic interfaces
 
-- Pass a swappable dependency as a comptime type parameter: `Client(Transport)`.
-- Only when there are two real implementations, or a test fake needs it.
-- Export the concrete type next to the generic: `HttpClient = Client(Http)`.
-- Document the parameter's required and optional declarations.
-- Check them at comptime with a clear `@compileError`; detect optional ones with `@hasDecl`.
+- Inject a swappable dependency as a comptime type parameter: `fn Name(comptime T: type) type`.
+- Only when there are two real implementations, or a test needs a fake.
+- Export the concrete instance next to the generic.
+- Document T's required and optional declarations.
+- Check required declarations at comptime with `@hasDecl` and their exact type, failing with `@compileError`.
+- Detect optional capabilities with `@hasDecl` and give each a default.
