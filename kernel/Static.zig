@@ -1,7 +1,6 @@
-//! Startup memory: a handle on a bump buffer that the program allocates from
-//! while it starts, for what is sized once (the scratch rings, a library's
-//! context). Nothing taken from it is ever freed. See `Scratch` for the
-//! other kinds of memory.
+//! Startup memory: a bump buffer the program allocates from while it starts,
+//! for what is sized once (the scratch rings, a library's context). Nothing
+//! taken from it is ever freed, and when it is full startup fails.
 
 const std = @import("std");
 const FixedBufferAllocator = std.heap.FixedBufferAllocator;

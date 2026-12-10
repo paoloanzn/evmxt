@@ -1,21 +1,6 @@
-//! Per-operation memory: a handle on a bump buffer, such as a `Ring` frame,
-//! that its owner resets once the operation's result has reached Lua.
-//! Nothing taken from it outlives the operation, and when it is full the
-//! operation fails.
-//!
-//! A function's parameters say which memory it may use:
-//!
-//! - no memory parameter: the stack only. Fixed sizes are part of the types,
-//!   and anything larger is written into a slice the caller passes;
-//! - `Static`: memory handed out while the program starts, never freed;
-//! - `Scratch`: memory for one operation;
-//! - `gpa: std.mem.Allocator`: the general-purpose heap, for long-lived state
-//!   whose size is not known in advance (the Lua VM, the HTTP transport).
-//!   Only startup code takes one; operations never do.
-//!
-//! Allocating is a direct pointer bump, with no call through the
-//! `std.mem.Allocator` interface. Whoever declares the buffer owns it and
-//! resets it; everything else only allocates.
+//! Per-operation memory: a bump buffer, such as a `Ring` frame, that its
+//! owner resets once the operation's result has reached Lua. Nothing taken
+//! from it outlives the operation, and when it is full the operation fails.
 
 const std = @import("std");
 const FixedBufferAllocator = std.heap.FixedBufferAllocator;

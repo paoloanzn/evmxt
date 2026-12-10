@@ -7,6 +7,11 @@
 - A namespace with sub-files is a folder whose namespace file is `main.zig` inside it.
 - A namespace re-exports its sub-files' types, and its `test` block references each sub-file.
 
+## Memory
+
+- A function's parameters say what memory it may use: none means stack only, then `Static`, `Scratch`, or `gpa: std.mem.Allocator`.
+- Only startup code takes a `gpa`; operations use `Scratch` only.
+
 ## Generic interfaces
 
 - Inject a swappable dependency as a comptime type parameter: `fn Name(comptime T: type) type`.
