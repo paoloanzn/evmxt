@@ -1,37 +1,68 @@
-//! This file defines (1) what the kernel does for each operation that
-//! program.lua sends, (2) the State that operations share, such as the
-//! active wallet and the chain ID, and (3) the functions that move an Op
-//! from Lua to the op thread and its result back to Lua.
+//! This file defines (1) what the kernel does for each operation (Op) that
+//! program.lua sends, (2) the State that Ops share, such as the active
+//! wallet and the chain ID, and (3) the functions that move an Op and its
+//! result between the kernel's two threads.
 //!
-//! Every Op goes through three functions. On the main thread, `copy` reads
-//! the Op's data from the Lua stack, checks it, and stores it in a Request.
-//! On the op thread, `run` performs the Request and returns a Result, or
-//! fails with a message in the Diag. Back on the main thread, `push` gives
-//! the Result to Lua.
+//! The main thread runs the Lua code. When program.lua yields an Op, the
+//! main thread copies it out of Lua and passes it to the execution thread,
+//! so the Lua code can go on running. The execution thread is the one that
+//! actually executes the Ops, one at a time and in the order they were
+//! sent, and passes each result back to the main thread, which hands it to
+//! Lua. Only the execution thread touches the State, the node (RPC) and the
+//! keys, and only the main thread touches Lua (see kernel/runtime.zig).
 //!
-//! Each Op is a struct in `handlers` with the same name as the Op. It has a
-//! `run` function, plus a `Data` type and a `copy` function when the Op
-//! takes data, or a `no_data` message when it takes none. `copy` finds the
-//! data on top of the stack and must leave the stack as it found it. `run`
-//! can only allocate from ctx.scratch, which is freed after each Op.
+//! So every Op goes through three functions:
+//! - `copy`, on the main thread, reads the Op's data from Lua, checks it and
+//!   stores it in a Request. Bad data stops the program here.
+//! - `run`, on the execution thread, executes the Request and returns a
+//!   Result: the string, integer, boolean or wallet table Lua receives.
+//! - `push`, on the main thread, gives the Result to Lua.
 //!
-//! To add an operation, add it to Op in kernel/protocol.zig with the next
-//! index and its payload, then add its struct to `handlers`. The kernel does
-//! not compile while an Op in protocol.zig has no struct here.
+//! To add an operation:
+//! 1. Add it to Op in kernel/protocol.zig with the next index, and say in
+//!    `payload` what data Lua passes with it: none, a string, a Call or a
+//!    Gas object. `zig build` then adds it to lua-lib/protocol.lua.
+//! 2. Add a struct with the same name to `handlers` below. The kernel does
+//!    not compile until it exists. The struct has:
+//!    - `Data`, the type the Op's data is stored in on its way to the
+//!      execution thread.
+//!    - `copy(co, scratch, diag)`, which reads the data from the top of the
+//!      Lua stack (index -1) and returns it as `Data`. It is the only part
+//!      of an Op that can read Lua, and it must leave the stack unchanged.
+//!    - `run(ctx, data)`, which executes the Op. `ctx` holds everything it
+//!      can use: ctx.state, ctx.rpc to call the node (through `request`),
+//!      ctx.scratch for memory, freed after the Op, and ctx.diag.fail to
+//!      stop with an error message.
 //!
-//! Usage: an Op that takes no data and returns the saved chain ID:
+//!    An Op that takes no data has no `Data` and no `copy`. It has `no_data`
+//!    instead: the error message printed after the Op's name when Lua passes
+//!    data anyway, as in "wallet_create does not accept data".
 //!
-//!     pub const get_saved_chain_id = struct {
-//!         pub const no_data = "does not accept data";
+//! Usage: an Op that takes a contract address and returns the code stored
+//! there. In kernel/protocol.zig, add `get_code = 8` to Op and `.get_code`
+//! to the Ops whose payload is `.string`. Then add to `handlers`:
 //!
-//!         pub fn run(ctx: Ctx, _: *const void) Error!Result {
-//!             const chain_id = ctx.state.chain_id orelse
-//!                 return ctx.diag.fail("run get_chain_id first", .{});
-//!             return .{ .integer = @intCast(chain_id) };
+//!     pub const get_code = struct {
+//!         pub const Data = eth.Address;
+//!
+//!         pub fn copy(co: Lua, _: Scratch, diag: *Diag) Error!Data {
+//!             const text = co.stringAt(-1) orelse "";
+//!             return hex.parseFixed(20, text) orelse
+//!                 return diag.fail("get_code requires an address", .{});
+//!         }
+//!
+//!         pub fn run(ctx: Ctx, address: *const Data) Error!Result {
+//!             const text = hex.encode(20, address);
+//!             const params = .{ @as([]const u8, &text), "latest" };
+//!             const code = try request(ctx, "eth_getCode", params,
+//!                 "eth_getCode RPC request failed");
+//!             return .{ .string = code };
 //!         }
 //!     };
 //!
-//! For an Op that takes data, see set_wallet or set_gas below.
+//! Lua can then send it:
+//!
+//!     local code = send_op(Op.new("get_code", token_address))
 
 const std = @import("std");
 const crypto = @import("crypto.zig");
@@ -87,7 +118,7 @@ pub const Diag = struct {
     }
 };
 
-/// Everything an operation can touch. Only the op thread holds one.
+/// Everything an operation can touch. Only the execution thread holds one.
 pub const Ctx = struct {
     io: std.Io,
     secp: crypto.Secp256k1,
@@ -173,7 +204,7 @@ pub fn push(co: Lua, result: *Result) void {
     }
 }
 
-// Op thread: running Requests.
+// Execution thread: running Requests.
 
 pub fn run(r: *const Request, ctx: Ctx) Error!Result {
     return switch (r.*) {

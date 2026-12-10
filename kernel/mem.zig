@@ -32,11 +32,12 @@ const std = @import("std");
 pub const Bump = std.heap.FixedBufferAllocator;
 
 /// The main thread copies each operation out of Lua into this ring, and the
-/// op thread frees the copy once the operation has run.
+/// execution thread frees the copy once the operation has run.
 pub const request_ring_size = 1024 * 1024;
 
-/// The op thread runs each operation in a frame of this ring (its working
-/// memory and reply), and the main thread frees it once the result is in Lua.
+/// The execution thread runs each operation in a frame of this ring (its
+/// working memory and reply), and the main thread frees it once the result
+/// is in Lua.
 pub const result_ring_size = 3 * 1024 * 1024;
 
 /// Pages of the static region that are never touched cost nothing.

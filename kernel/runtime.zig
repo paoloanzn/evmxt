@@ -8,17 +8,17 @@
 //! - a promise waits for its Op and passes back that response.
 //!
 //! Two threads share the work. The main thread runs Lua: it copies each sent
-//! Op out of Lua (ops.copy) and sends it on the `requests` channel. The op
-//! thread runs the Ops one at a time, in send order, and sends each outcome
-//! on the `results` channel. The main thread then moves the response into
-//! Lua (ops.push). Only the op thread touches the kernel state, the RPC
-//! client and secp256k1, and only the main thread touches Lua. The two
-//! channels are all they share.
+//! Op out of Lua (ops.copy) and sends it on the `requests` channel. The
+//! execution thread runs the Ops one at a time, in send order, and sends
+//! each outcome on the `results` channel. The main thread then moves the
+//! response into Lua (ops.push). Only the execution thread touches the kernel
+//! state, the RPC client and secp256k1, and only the main thread touches Lua.
+//! The two channels are all they share.
 //!
 //! Bad Op data stops the program when the Op is sent. A failed Op stops the
-//! op thread, so no later Op runs, and the main thread stops the program at
-//! its next send or wait. Ops still queued when main returns run before the
-//! program ends.
+//! execution thread, so no later Op runs, and the main thread stops the
+//! program at its next send or wait. Ops still queued when main returns run
+//! before the program ends.
 
 const std = @import("std");
 const crypto = @import("crypto.zig");
@@ -99,11 +99,11 @@ pub fn run(io: std.Io, heap: *const mem.Heap, environ: *const std.process.Enviro
     defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(requests));
     defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(results));
 
-    var op_thread = io.concurrent(Executor.loop, .{&executor}) catch {
-        printError(io, "(c) error: Failed to start the op thread", .{});
+    var execution_thread = io.concurrent(Executor.loop, .{&executor}) catch {
+        printError(io, "(c) error: Failed to start the execution thread", .{});
         return false;
     };
-    defer executor.shutdown(&op_thread);
+    defer executor.shutdown(&execution_thread);
 
     // The table of responses waiting for main, kept in the registry (see Program).
     vm.createTable(0, 0);
@@ -143,24 +143,24 @@ fn staticFull(io: std.Io) bool {
 /// How many Ops can be sent and not yet back in Lua at once.
 const max_pending = 64;
 
-/// Copied Ops, from the main thread to the op thread.
+/// Copied Ops, from the main thread to the execution thread.
 const Requests = datastruct.Channel(ops.Request);
 
-/// What each Op returned, from the op thread back to the main thread.
+/// What each Op returned, from the execution thread back to the main thread.
 const Results = datastruct.Channel(ops.Error!ops.Result);
 
-/// The op thread: the only code that runs Ops and touches the kernel state,
-/// the RPC client and secp256k1.
+/// The execution thread: the only code that runs Ops and touches the kernel
+/// state, the RPC client and secp256k1.
 const Executor = struct {
     io: std.Io,
     secp: crypto.Secp256k1,
     state: ops.State,
     rpc: rpc.Client,
     diag: ops.Diag = .{},
-    /// The op thread frees each copied Op once it has run.
+    /// The execution thread frees each copied Op once it has run.
     requests: Requests,
-    /// The op thread runs each Op in a frame of this channel; the main thread
-    /// frees it once the result is in Lua.
+    /// The execution thread runs each Op in a frame of this channel; the main
+    /// thread frees it once the result is in Lua.
     results: Results,
 
     /// Run Ops in send order until the program stops or an Op fails.
@@ -189,12 +189,12 @@ const Executor = struct {
         } else |_| {}
     }
 
-    /// Let the op thread finish the Op it is running, skip the rest, and
-    /// wait for it to exit.
-    fn shutdown(e: *Executor, op_thread: *std.Io.Future(void)) void {
+    /// Let the execution thread finish the Op it is running, skip the rest,
+    /// and wait for it to exit.
+    fn shutdown(e: *Executor, execution_thread: *std.Io.Future(void)) void {
         e.requests.close(e.io);
         e.results.close(e.io);
-        op_thread.await(e.io);
+        execution_thread.await(e.io);
     }
 };
 
@@ -284,7 +284,7 @@ const Program = struct {
         };
         co.pop(2);
         defer ops.wipe(&request);
-        e.requests.send(e.io, &frame, request) catch return p.fail("The op thread stopped", .{});
+        e.requests.send(e.io, &frame, request) catch return p.fail("The execution thread stopped", .{});
         p.sent += 1;
     }
 
@@ -309,9 +309,9 @@ const Program = struct {
         const co = p.co;
         const e = p.executor;
         const next: ?Results.Item = if (wait)
-            e.results.receive(e.io) catch return p.fail("The op thread stopped", .{})
+            e.results.receive(e.io) catch return p.fail("The execution thread stopped", .{})
         else
-            e.results.tryReceive(e.io) catch return p.fail("The op thread stopped", .{});
+            e.results.tryReceive(e.io) catch return p.fail("The execution thread stopped", .{});
         const done = next orelse return false;
         var result = done.value catch return p.fail("{s}", .{e.diag.message});
         p.received += 1;
