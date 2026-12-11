@@ -411,9 +411,9 @@ test "encodeCall: errors name the argument path" {
             .code =
             \\return { prefix = "", values = { 1, { true, { 7, 300 } } }, params = {
             \\  { kind = 1, bits = 8 }, { kind = 10, components = { { kind = 3 },
-            \\    { kind = 8, length = 2, element = { kind = 1, bits = 16 } } } } } }
+            \\    { kind = 8, length = 2, element = { kind = 1, bits = 8 } } } } } }
             ,
-            .message = "argument #2.struct[2][2]: value exceeds u16 width",
+            .message = "argument #2.struct[2][2]: value exceeds u8 width",
         },
         .{
             .code =
