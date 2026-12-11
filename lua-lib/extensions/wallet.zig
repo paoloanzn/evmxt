@@ -7,7 +7,7 @@ const builtin = @import("builtin");
 const extension = @import("extensions.zig");
 const kernel = extension.kernel;
 const crypto = kernel.crypto;
-const eth = kernel.eth;
+const eth = kernel.evm.eth;
 const hex = kernel.hex;
 
 const Lua = extension.Lua;
@@ -28,7 +28,7 @@ fn derive(l: Lua) extension.Error!c_int {
 
     // A context per call, on the stack: derive is rare and the context small.
     var region: [1024]u8 align(16) = undefined;
-    var static_owner: kernel.mem.Bump = .init(&region);
+    var static_owner: std.heap.FixedBufferAllocator = .init(&region);
     var seed: [32]u8 = undefined;
     std.Io.Threaded.global_single_threaded.io().random(&seed);
     const secp = crypto.Secp256k1.init(.init(&static_owner), &seed) catch return invalidKey(l);
@@ -36,7 +36,7 @@ fn derive(l: Lua) extension.Error!c_int {
 
     const public_key = secp.publicKey(&key) orelse return invalidKey(l);
     l.pushString(&hex.encode(64, &public_key));
-    l.pushString(&hex.encode(20, &crypto.address(&public_key)));
+    l.pushString(&hex.encode(20, &eth.address(&public_key)));
     return 2;
 }
 

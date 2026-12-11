@@ -1,0 +1,267 @@
+//! Operation inputs and results across the Lua boundary, converted by their
+//! Zig type alone, so operations hold no conversion code.
+//!
+//! `read` takes an operation's input from the `data` field of the Op table
+//! Lua yielded. By type:
+//!
+//! - `void`: the data must be nil.
+//! - A type that declares `fromLua(co, op, data, s, message) Error!T` reads
+//!   itself, from the stack indices of the Op table and its data.
+//! - A type that declares `parse(text: []const u8) ?T`: the data is a string.
+//! - Any other struct: the data is a table, read raw field by field by name.
+//!   A field is an integer (a Lua integer in range), a bool, `[N]u8` (a
+//!   string of exactly N bytes) or `[]const u8` (a string, copied to scratch).
+//!
+//! Every input but `void` and `fromLua` types declares `expected`, what the
+//! data must be, failing as "<operation> requires <expected>", and `invalid`,
+//! the message for data of the right Lua type with wrong contents. A table
+//! input also declares `lua_class`, the `Class` whose objects it reads.
+//!
+//! `push` hands a result to Lua: a bool, an integer within Lua's range, bytes
+//! as a string, or a struct as a table of its fields.
+
+const std = @import("std");
+const lua = @import("main.zig");
+const ErrorMessage = @import("../ErrorMessage.zig");
+const Scratch = @import("../Scratch.zig");
+
+const Lua = lua.Lua;
+const Integer = lua.Integer;
+
+pub const Error = ErrorMessage.Error || Scratch.Error;
+
+/// A Lua class: the module that returns it and its name in that module.
+pub const Class = struct {
+    module: []const u8,
+    name: []const u8,
+};
+
+/// What an input of type T is on the Lua side.
+pub const Shape = union(enum) {
+    none,
+    string,
+    object: Class,
+};
+
+pub fn shape(comptime T: type) Shape {
+    comptime checkInput(T);
+    if (T == void) return .none;
+    if (@hasDecl(T, "parse")) return .string;
+    return .{ .object = T.lua_class };
+}
+
+/// Read the input of operation `name` from the Op table at `op`, leaving the
+/// stack as it was. Slices in the result point into `s`.
+pub fn read(comptime T: type, name: []const u8, co: Lua, op: c_int, s: Scratch, message: *ErrorMessage) Error!T {
+    comptime checkInput(T);
+    const top = co.getTop();
+    defer co.setTop(top);
+    const op_index = co.absIndex(op);
+    if (!co.checkStack(2)) return message.fail("{s}: Lua stack overflow", .{name});
+    _ = co.getField(op_index, "data");
+    const data = co.getTop();
+
+    if (T == void) {
+        if (!co.isNil(data)) return message.fail("{s} does not accept data", .{name});
+        return;
+    }
+    if (@hasDecl(T, "fromLua")) return T.fromLua(co, op_index, data, s, message);
+    if (@hasDecl(T, "parse")) {
+        const text = co.stringAt(data) orelse return message.fail("{s} requires " ++ T.expected, .{name});
+        return T.parse(text) orelse return message.fail(T.invalid, .{});
+    }
+    if (!co.isTable(data)) return message.fail("{s} requires " ++ T.expected, .{name});
+    var value: T = undefined;
+    const info = @typeInfo(T).@"struct";
+    inline for (info.field_names, info.field_types) |field_name, Field| {
+        _ = co.rawGetField(data, field_name);
+        @field(value, field_name) = try readField(Field, co, s) orelse return message.fail(T.invalid, .{});
+        co.pop(1);
+    }
+    return value;
+}
+
+/// The value on top of the stack as F, or null if it is not one.
+fn readField(comptime F: type, co: Lua, s: Scratch) Scratch.Error!?F {
+    switch (@typeInfo(F)) {
+        .bool => return if (co.isBoolean(-1)) co.toBoolean(-1) else null,
+        .int => {
+            if (!co.isInteger(-1)) return null;
+            return std.math.cast(F, co.toInteger(-1).?);
+        },
+        .array => |array| {
+            const text = co.stringAt(-1) orelse return null;
+            if (text.len != array.len) return null;
+            return text[0..array.len].*;
+        },
+        .pointer => {
+            const text = co.stringAt(-1) orelse return null;
+            const copy = try s.alloc(u8, text.len);
+            @memcpy(copy, text);
+            return copy;
+        },
+        else => unreachable,
+    }
+}
+
+/// Push `value` onto the stack.
+pub fn push(co: Lua, comptime T: type, value: *const T) void {
+    switch (@typeInfo(T)) {
+        .bool => co.pushBoolean(value.*),
+        .int => {
+            comptime checkInteger(T);
+            co.pushInteger(value.*);
+        },
+        .array => |array| {
+            comptime if (array.child != u8) @compileError(@typeName(T) ++ ": only byte arrays become Lua strings");
+            co.pushString(value);
+        },
+        .pointer => {
+            comptime if (T != []const u8) @compileError(@typeName(T) ++ ": only []const u8 becomes a Lua string");
+            co.pushString(value.*);
+        },
+        .@"struct" => |info| {
+            co.createTable(0, info.field_names.len);
+            inline for (info.field_names, info.field_types) |field_name, Field| {
+                push(co, Field, &@field(value.*, field_name));
+                co.setField(-2, field_name);
+            }
+        },
+        else => @compileError(@typeName(T) ++ " cannot be pushed to Lua"),
+    }
+}
+
+fn checkInteger(comptime T: type) void {
+    if (std.math.minInt(T) < std.math.minInt(Integer) or std.math.maxInt(T) > std.math.maxInt(Integer))
+        @compileError(@typeName(T) ++ " does not fit a Lua integer");
+}
+
+/// Fail at compile time, naming T, unless `read` can read it.
+fn checkInput(comptime T: type) void {
+    if (T == void) return;
+    const name = @typeName(T);
+    if (@typeInfo(T) != .@"struct") @compileError(name ++ ": an input is void or a struct");
+    if (@hasDecl(T, "fromLua")) {
+        if (!@hasDecl(T, "lua_class")) @compileError(name ++ " must declare lua_class: Class");
+        return;
+    }
+    inline for (.{ "expected", "invalid" }) |decl| {
+        if (!@hasDecl(T, decl)) @compileError(name ++ " must declare " ++ decl ++ ": []const u8");
+    }
+    if (@hasDecl(T, "parse")) {
+        if (@TypeOf(T.parse) != fn ([]const u8) ?T) @compileError(name ++ ".parse must be fn ([]const u8) ?" ++ name);
+        return;
+    }
+    if (!@hasDecl(T, "lua_class")) @compileError(name ++ " must declare lua_class: Class");
+    const info = @typeInfo(T).@"struct";
+    inline for (info.field_names, info.field_types) |field_name, Field| switch (@typeInfo(Field)) {
+        .bool, .int => {},
+        .array => |array| if (array.child != u8) @compileError(name ++ "." ++ field_name ++ ": arrays must be [N]u8"),
+        .pointer => if (Field != []const u8) @compileError(name ++ "." ++ field_name ++ ": slices must be []const u8"),
+        else => @compileError(name ++ "." ++ field_name ++ ": unsupported field type " ++ @typeName(Field)),
+    };
+}
+
+const testing = std.testing;
+
+const TestKey = struct {
+    bytes: [2]u8,
+
+    pub const expected = "a key";
+    pub const invalid = "invalid key";
+
+    pub fn parse(text: []const u8) ?TestKey {
+        if (text.len != 2) return null;
+        return .{ .bytes = text[0..2].* };
+    }
+};
+
+const TestObject = struct {
+    limit: u32,
+    flag: bool,
+    fee: [3]u8,
+    note: []const u8,
+
+    pub const lua_class: Class = .{ .module = "lua-lib.test", .name = "Test" };
+    pub const expected = "a Test object";
+    pub const invalid = "invalid Test object";
+};
+
+/// Run `code`, which returns an Op table, and read its input as T, with
+/// `scratch` as the operation's scratch memory.
+fn testRead(comptime T: type, code: [:0]const u8, scratch: []u8, message: *ErrorMessage) !T {
+    const gpa = testing.allocator;
+    const vm = Lua.init(&gpa) orelse return error.OutOfMemory;
+    defer vm.close();
+    if (!vm.loadString(code) or !vm.pcall(0, 1)) return error.LuaFailed;
+    var scratch_owner: std.heap.FixedBufferAllocator = .init(scratch);
+    const top = vm.getTop();
+    defer testing.expectEqual(top, vm.getTop()) catch @panic("read left the stack changed");
+    return read(T, "op", vm, -1, .init(&scratch_owner), message);
+}
+
+test "read: void takes nil only" {
+    var scratch: [64]u8 = undefined;
+    var message: ErrorMessage = .{};
+    try testRead(void, "return {}", &scratch, &message);
+    try testing.expectError(error.OperationFailed, testRead(void, "return { data = 1 }", &scratch, &message));
+    try testing.expectEqualStrings("op does not accept data", message.text);
+}
+
+test "read: a parse type reads a string" {
+    var scratch: [64]u8 = undefined;
+    var message: ErrorMessage = .{};
+    try testing.expectEqual(TestKey{ .bytes = "ab".* }, try testRead(TestKey, "return { data = 'ab' }", &scratch, &message));
+    try testing.expectError(error.OperationFailed, testRead(TestKey, "return { data = 12 }", &scratch, &message));
+    try testing.expectEqualStrings("op requires a key", message.text);
+    try testing.expectError(error.OperationFailed, testRead(TestKey, "return { data = 'abc' }", &scratch, &message));
+    try testing.expectEqualStrings("invalid key", message.text);
+}
+
+test "read: a struct reads a table by field name" {
+    var scratch: [64]u8 = undefined;
+    var message: ErrorMessage = .{};
+    const value = try testRead(TestObject, "return { data = { limit = 7, flag = true, fee = 'xyz', note = 'hi' } }", &scratch, &message);
+    try testing.expectEqual(7, value.limit);
+    try testing.expect(value.flag);
+    try testing.expectEqualStrings("xyz", &value.fee);
+    try testing.expectEqualStrings("hi", value.note);
+
+    try testing.expectError(error.OperationFailed, testRead(TestObject, "return { data = 'x' }", &scratch, &message));
+    try testing.expectEqualStrings("op requires a Test object", message.text);
+    const bad = [_][:0]const u8{
+        "return { data = { limit = -1, flag = true, fee = 'xyz', note = '' } }",
+        "return { data = { limit = 1.5, flag = true, fee = 'xyz', note = '' } }",
+        "return { data = { limit = 1, flag = 1, fee = 'xyz', note = '' } }",
+        "return { data = { limit = 1, flag = true, fee = 'xy', note = '' } }",
+        "return { data = { limit = 1, flag = true, fee = 'xyz' } }",
+    };
+    for (bad) |code| {
+        try testing.expectError(error.OperationFailed, testRead(TestObject, code, &scratch, &message));
+        try testing.expectEqualStrings("invalid Test object", message.text);
+    }
+}
+
+test "push: a struct becomes a table of its fields" {
+    const gpa = testing.allocator;
+    const vm = Lua.init(&gpa) orelse return error.OutOfMemory;
+    defer vm.close();
+    const Result = struct { ok: bool, count: i64, id: [2]u8, name: []const u8 };
+    const result: Result = .{ .ok = true, .count = -1, .id = "ab".*, .name = "evm" };
+    push(vm, Result, &result);
+    try testing.expect(vm.isTable(-1));
+    _ = vm.rawGetField(-1, "ok");
+    try testing.expect(vm.toBoolean(-1));
+    _ = vm.rawGetField(-2, "count");
+    try testing.expectEqual(-1, vm.toInteger(-1).?);
+    _ = vm.rawGetField(-3, "id");
+    try testing.expectEqualStrings("ab", vm.stringAt(-1).?);
+    _ = vm.rawGetField(-4, "name");
+    try testing.expectEqualStrings("evm", vm.stringAt(-1).?);
+}
+
+test "shape: what Op.new accepts" {
+    try testing.expectEqual(Shape.none, shape(void));
+    try testing.expectEqual(Shape.string, shape(TestKey));
+    try testing.expectEqualStrings("Test", shape(TestObject).object.name);
+}

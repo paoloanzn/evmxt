@@ -84,8 +84,8 @@ fn wrap(comptime function: Function) fn (?*c.lua_State) callconv(.c) c_int {
 /// global `native` is the extension's table. Copy its one result, or its
 /// error message after "error: ", to `out`.
 pub fn testRun(comptime extension: type, code: [:0]const u8, out: []u8) ![]const u8 {
-    const heap: kernel.mem.Heap = .{ .gpa = std.testing.allocator };
-    const l = Lua.init(&heap) orelse return error.OutOfMemory;
+    const gpa = std.testing.allocator;
+    const l = Lua.init(&gpa) orelse return error.OutOfMemory;
     defer l.close();
     l.openLibs();
     l.pushFunction(open(extension));

@@ -4,7 +4,7 @@
 //! place, so it never allocates; `encodeAlloc` takes the output from scratch.
 
 const std = @import("std");
-const Scratch = @import("mem.zig").Scratch;
+const Scratch = @import("../Scratch.zig");
 
 /// The root is at depth 0; at most 64 lists may enclose an item.
 pub const max_depth = 64;

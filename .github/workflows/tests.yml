@@ -22,12 +22,19 @@ jobs:
       - name: Lint test scripts
         run: shellcheck -s sh tests/*.sh
 
-      - name: Keep the heap out of the operation code
-        # Operations only get scratch memory; see kernel/mem.zig.
+      - name: Allow only Static, Scratch and gpa
+        # See AGENTS.md (Memory). Only the FixedBufferAllocator behind Static
+        # and Scratch may come from std.heap, and only startup code may name
+        # std.mem.Allocator.
         run: |
-          if grep -n 'std\.heap' kernel/ops.zig kernel/abi.zig kernel/lua_abi.zig \
-              kernel/tx.zig kernel/rlp.zig kernel/hex.zig kernel/crypto.zig; then
-            echo "error: the files above must not use std.heap" >&2
+          if grep -rnoE 'std\.heap(\.[A-Za-z_]+)?' kernel lua-lib/extensions --include='*.zig' \
+              | grep -vE ':std\.heap\.(FixedBufferAllocator|page_size_min)$'; then
+            echo "error: std.heap may only provide FixedBufferAllocator and page_size_min" >&2
+            exit 1
+          fi
+          if grep -rnE 'std\.mem\.Allocator' kernel lua-lib/extensions --include='*.zig' \
+              | grep -vE '^kernel/(main|runtime|Scratch|Static)\.zig:|^kernel/(lua/Lua|rpc/Http|evm/Machine)\.zig:'; then
+            echo "error: only startup code may take a std.mem.Allocator" >&2
             exit 1
           fi
 

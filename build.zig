@@ -1,5 +1,4 @@
 const std = @import("std");
-const protocol = @import("kernel/protocol.zig");
 
 // The C declarations the Zig kernel uses, translated into the `c` module.
 const c_header =
@@ -21,14 +20,7 @@ pub fn build(b: *std.Build) void {
     const secp256k1_dep = b.dependency("secp256k1", .{});
     const secp256k1 = buildSecp256k1(b, secp256k1_dep, target, optimize);
 
-    const translate_c = b.addTranslateC(.{
-        .root_source_file = b.addWriteFiles().add("c.h", c_header),
-        .target = target,
-        .optimize = optimize,
-    });
-    translate_c.addIncludePath(lua_src);
-    translate_c.addIncludePath(secp256k1_dep.path("include"));
-    const c = translate_c.createModule();
+    const c = cModule(b, target, optimize, lua_src, secp256k1_dep);
 
     // The kernel: evmxt itself. Extensions load into it and call its Lua, so
     // it exports the Lua API.
@@ -40,11 +32,16 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     // Lua's copy of the operation table, kept in the source tree for Lua to
-    // require. CI fails if the committed copy is out of date.
-    var protocol_lua: std.Io.Writer.Allocating = .init(b.allocator);
-    protocol.luaTable(&protocol_lua.writer) catch @panic("OOM");
+    // require. kernel/protocol.zig writes it from the Machine, on the host;
+    // CI fails if the committed copy is out of date.
+    const protocol = b.addExecutable(.{ .name = "protocol", .root_module = b.createModule(.{
+        .root_source_file = b.path("kernel/protocol.zig"),
+        .target = b.graph.host,
+        .link_libc = true,
+        .imports = &.{.{ .name = "c", .module = cModule(b, b.graph.host, .Debug, lua_src, secp256k1_dep) }},
+    }) });
     const update_protocol = b.addUpdateSourceFiles();
-    update_protocol.addBytesToSource(protocol_lua.written(), "lua-lib/protocol.lua");
+    update_protocol.addCopyFileToSource(b.addRunArtifact(protocol).captureStdOut(.{}), "lua-lib/protocol.lua");
     b.getInstallStep().dependOn(&update_protocol.step);
 
     // lua-lib/extensions/extensions.so, beside the Lua that loads it. It uses
@@ -67,6 +64,17 @@ pub fn build(b: *std.Build) void {
     extension_tests_module.linkLibrary(lua);
     const extension_tests = b.addTest(.{ .name = "extensions-test", .root_module = extension_tests_module, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(extension_tests).step);
+}
+
+fn cModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, lua_src: std.Build.LazyPath, secp256k1: *std.Build.Dependency) *std.Build.Module {
+    const translate_c = b.addTranslateC(.{
+        .root_source_file = b.addWriteFiles().add("c.h", c_header),
+        .target = target,
+        .optimize = optimize,
+    });
+    translate_c.addIncludePath(lua_src);
+    translate_c.addIncludePath(secp256k1.path("include"));
+    return translate_c.createModule();
 }
 
 fn kernelModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, c: *std.Build.Module) *std.Build.Module {

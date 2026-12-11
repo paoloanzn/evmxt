@@ -4,7 +4,7 @@
 //! Values arrive in send order. One thread sends and one receives.
 
 const std = @import("std");
-const Ring = @import("ring.zig").Ring;
+const Ring = @import("Ring.zig");
 
 pub fn Channel(comptime T: type) type {
     return struct {
