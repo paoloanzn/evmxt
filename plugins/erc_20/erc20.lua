@@ -12,8 +12,8 @@
     local recepient = "0x....."
     local amount = 500
     
-    send_op(Op.new("call", approve(spender, amount * Token.decimals), Token.address))
-    send_op(Op.new("call", transfer(recipient, amount * Token.decimals), Token.address))
+    send_op(Op.new("evm.call", approve(spender, amount * Token.decimals), Token.address))
+    send_op(Op.new("evm.call", transfer(recipient, amount * Token.decimals), Token.address))
 ]]--
 
 local Call = require("lua-lib.call").Call

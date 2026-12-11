@@ -1,4 +1,5 @@
-//! Runs program.lua against a Machine: its `main` function is a coroutine
+//! Runs program.lua against a Machine, usually a `Set` of one Machine per
+//! chain: its `main` function is a coroutine
 //! that asks for work by yielding one table at a time (see lua-lib/ops.lua):
 //!
 //! - an Op is sent, and its response is passed back to Lua as the result of
@@ -57,17 +58,21 @@ pub const Error = ErrorMessage.Error || Scratch.Error;
 /// The runtime for one Machine: a type that owns the operations' state and
 /// services, and declares
 ///
-/// - `Operation`, an enum(u8) of its operations, valued by dispatch index;
+/// - `Operation`, an enum(u8) of its operations, valued by dispatch index
+///   (in a Set's member, by order from 0);
 /// - `fn Request(comptime Operation) type` and `fn Result(comptime
 ///   Operation) type`, each operation's input and result, which
 ///   kernel/lua/codec.zig reads from and pushes to Lua;
 /// - `fn execute(*Machine, comptime op: Operation, *const Request(op),
 ///   Scratch, *ErrorMessage) Error!Result(op)`, which runs one;
-/// - `Options`, `fn init(*Machine, std.mem.Allocator, Static, std.Io,
-///   Options) Static.Error!void` and `fn deinit(*Machine) void`.
+/// - `Config`, its settings from config.lua, a struct whose fields all have
+///   defaults (see `codec.readConfig`);
+/// - `fn init(*Machine, std.mem.Allocator, Static, std.Io, *const
+///   std.process.Environ.Map, Config) Static.Error!void` and `fn
+///   deinit(*Machine) void`.
 ///
 /// Optionally, `static_size: usize`, the most Static memory `init` takes
-/// (default 0).
+/// (default 0). A Set's member also declares `name`, a string.
 pub fn Runtime(comptime Machine: type) type {
     comptime checkMachine(Machine);
     return struct {
@@ -131,7 +136,7 @@ pub fn Runtime(comptime Machine: type) type {
         }
 
         /// Run program.lua; false if loading it, an operation or main fails.
-        pub fn run(io: std.Io, gpa: std.mem.Allocator, options: Machine.Options) bool {
+        pub fn run(io: std.Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, config: Machine.Config) bool {
             const vm = Lua.init(&gpa) orelse {
                 printError(io, "(c) error: Failed to create Lua state", .{});
                 return false;
@@ -166,7 +171,7 @@ pub fn Runtime(comptime Machine: type) type {
             var static_owner: std.heap.FixedBufferAllocator = .init(&static_region);
             const static: Static = .init(&static_owner);
             var machine: Machine = undefined;
-            machine.init(gpa, static, io, options) catch return staticFull(io);
+            machine.init(gpa, static, io, environ, config) catch return staticFull(io);
             defer machine.deinit();
 
             var executor: Executor = .{ .io = io, .machine = &machine, .requests = undefined, .results = undefined };
@@ -378,6 +383,117 @@ pub fn Runtime(comptime Machine: type) type {
     };
 }
 
+/// One Machine made of `machines`, a tuple of Machine types, one per chain,
+/// each with a distinct `name`. Lua sees one list of operations: each
+/// member's, named "<name>.<operation>" and numbered after the members
+/// before it, so a Set runs any member's operation without Lua knowing
+/// which chain it belongs to. Its Config holds each member's under the
+/// member's name.
+pub fn Set(comptime machines: anytype) type {
+    const members: [machines.len]type = machines;
+    for (members, 0..) |M, i| {
+        checkMachine(M);
+        if (!@hasDecl(M, "name")) @compileError("machine " ++ @typeName(M) ++ " in a Set needs `pub const name`");
+        for (members[0..i]) |Earlier| {
+            if (std.mem.eql(u8, Earlier.name, M.name)) @compileError("two machines in a Set are named " ++ M.name);
+        }
+        for (std.meta.tags(M.Operation), 0..) |op, index| {
+            if (@backingInt(op) != index) @compileError(M.name ++ ".Operation must be numbered 0, 1, 2, ... in order");
+        }
+    }
+    const operation_names = names: {
+        var list: []const [:0]const u8 = &.{};
+        for (members) |M| {
+            for (std.meta.tags(M.Operation)) |op| list = list ++ .{M.name ++ "." ++ @tagName(op)};
+        }
+        if (list.len > 256) @compileError("a Set has more than 256 operations");
+        break :names list;
+    };
+    const names = names: {
+        var list: [members.len][]const u8 = undefined;
+        for (members, &list) |M, *field_name| field_name.* = M.name;
+        break :names list;
+    };
+    const configs = configs: {
+        var list: [members.len]type = undefined;
+        for (members, &list) |M, *Config| Config.* = M.Config;
+        break :configs list;
+    };
+    const config_attrs = attrs: {
+        var list: [members.len]std.builtin.Type.Struct.FieldAttributes = undefined;
+        for (members, &list) |M, *attrs| attrs.* = .{ .default_value_ptr = &@as(M.Config, .{}) };
+        break :attrs list;
+    };
+
+    return struct {
+        machines: Machines,
+
+        const SetMachine = @This();
+
+        /// The members, by name.
+        const Machines = @Struct(.auto, null, &names, &members, &@splat(.{}));
+
+        pub const Config = @Struct(.auto, null, &names, &configs, &config_attrs);
+
+        pub const Operation = @Enum(u8, .exhaustive, operation_names, &std.simd.iota(u8, operation_names.len));
+
+        pub const static_size = size: {
+            var total: usize = 0;
+            for (members) |M| total += if (@hasDecl(M, "static_size")) M.static_size else 0;
+            break :size total;
+        };
+
+        /// The index in `members` of the machine that runs `op`.
+        fn memberIndex(comptime op: Operation) usize {
+            var first: usize = 0;
+            for (members, 0..) |M, i| {
+                const count = std.meta.tags(M.Operation).len;
+                if (@backingInt(op) < first + count) return i;
+                first += count;
+            }
+            unreachable;
+        }
+
+        fn Member(comptime op: Operation) type {
+            return members[memberIndex(op)];
+        }
+
+        /// `op` as its machine's own operation.
+        fn memberOperation(comptime op: Operation) Member(op).Operation {
+            var first: usize = 0;
+            for (members[0..memberIndex(op)]) |M| first += std.meta.tags(M.Operation).len;
+            return std.meta.tags(Member(op).Operation)[@backingInt(op) - first];
+        }
+
+        pub fn Request(comptime op: Operation) type {
+            return Member(op).Request(memberOperation(op));
+        }
+
+        pub fn Result(comptime op: Operation) type {
+            return Member(op).Result(memberOperation(op));
+        }
+
+        pub fn execute(set: *SetMachine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *ErrorMessage) Error!Result(op) {
+            return @field(set.machines, Member(op).name).execute(memberOperation(op), request, s, message);
+        }
+
+        pub fn init(set: *SetMachine, gpa: std.mem.Allocator, static: Static, io: std.Io, environ: *const std.process.Environ.Map, config: Config) Static.Error!void {
+            inline for (members, 0..) |M, i| {
+                errdefer inline for (members[0..i]) |Earlier| @field(set.machines, Earlier.name).deinit();
+                try @field(set.machines, M.name).init(gpa, static, io, environ, @field(config, M.name));
+            }
+        }
+
+        pub fn deinit(set: *SetMachine) void {
+            comptime var i = members.len;
+            inline while (i > 0) {
+                i -= 1;
+                @field(set.machines, members[i].name).deinit();
+            }
+        }
+    };
+}
+
 fn staticFull(io: std.Io) bool {
     printError(io, "(c) error: static memory is too small", .{});
     return false;
@@ -386,7 +502,7 @@ fn staticFull(io: std.Io) bool {
 /// Fail at compile time unless Machine declares what `Runtime` needs.
 fn checkMachine(comptime Machine: type) void {
     const name = @typeName(Machine);
-    inline for (.{ "Operation", "Request", "Result", "execute", "Options", "init", "deinit" }) |decl| {
+    inline for (.{ "Operation", "Request", "Result", "execute", "Config", "init", "deinit" }) |decl| {
         if (!@hasDecl(Machine, decl)) @compileError("machine " ++ name ++ " needs `pub` declaration " ++ decl);
     }
     switch (@typeInfo(Machine.Operation)) {
@@ -396,7 +512,8 @@ fn checkMachine(comptime Machine: type) void {
     inline for (.{ "Request", "Result", "execute" }) |decl| {
         if (@typeInfo(@TypeOf(@field(Machine, decl))) != .@"fn") @compileError(name ++ "." ++ decl ++ " must be a function");
     }
-    expectFn(Machine, "init", fn (*Machine, std.mem.Allocator, Static, std.Io, Machine.Options) Static.Error!void);
+    if (@typeInfo(Machine.Config) != .@"struct") @compileError(name ++ ".Config must be a struct");
+    expectFn(Machine, "init", fn (*Machine, std.mem.Allocator, Static, std.Io, *const std.process.Environ.Map, Machine.Config) Static.Error!void);
     expectFn(Machine, "deinit", fn (*Machine) void);
 }
 
@@ -407,8 +524,9 @@ fn expectFn(comptime Machine: type, comptime decl: []const u8, comptime F: type)
 
 /// The smallest Machine: it proves `Runtime` depends on the contract alone.
 const Echo = struct {
+    pub const name = "echo";
     pub const Operation = enum(u8) { echo = 0, ping = 1 };
-    pub const Options = struct {};
+    pub const Config = struct {};
 
     pub const Text = struct {
         text: []const u8,
@@ -432,7 +550,7 @@ const Echo = struct {
         };
     }
 
-    pub fn init(_: *Echo, _: std.mem.Allocator, _: Static, _: std.Io, _: Options) Static.Error!void {}
+    pub fn init(_: *Echo, _: std.mem.Allocator, _: Static, _: std.Io, _: *const std.process.Environ.Map, _: Config) Static.Error!void {}
     pub fn deinit(_: *Echo) void {}
 
     pub fn execute(_: *Echo, comptime op: Operation, request: *const Request(op), s: Scratch, _: *ErrorMessage) Error!Result(op) {
@@ -467,4 +585,54 @@ test "Runtime: an operation from Lua input to Lua result" {
 
     try std.testing.expectError(error.OperationFailed, R.read(.ping, vm, -2, .init(&scratch_owner), &message));
     try std.testing.expectEqualStrings("ping does not accept data", message.text);
+}
+
+/// A second machine for Set tests: it counts its runs.
+const Counter = struct {
+    count: i64 = 0,
+
+    pub const name = "counter";
+    pub const Operation = enum(u8) { next = 0 };
+    pub const Config = struct { start: i64 = 0 };
+
+    pub fn Request(comptime _: Operation) type {
+        return void;
+    }
+
+    pub fn Result(comptime _: Operation) type {
+        return i64;
+    }
+
+    pub fn init(c: *Counter, _: std.mem.Allocator, _: Static, _: std.Io, _: *const std.process.Environ.Map, config: Config) Static.Error!void {
+        c.* = .{ .count = config.start };
+    }
+
+    pub fn deinit(_: *Counter) void {}
+
+    pub fn execute(c: *Counter, comptime _: Operation, _: *const void, _: Scratch, _: *ErrorMessage) Error!i64 {
+        c.count += 1;
+        return c.count;
+    }
+};
+
+test "Set: each operation runs on its own machine, under its machine's name" {
+    const Both = Set(.{ Echo, Counter });
+    const R = Runtime(Both);
+    _ = &R.run;
+    try std.testing.expectEqualStrings("echo.echo", @tagName(Both.Operation.@"echo.echo"));
+    try std.testing.expectEqual(2, @backingInt(Both.Operation.@"counter.next"));
+    try std.testing.expectEqual(i64, Both.Result(.@"counter.next"));
+
+    var both: Both = undefined;
+    const environ: std.process.Environ.Map = .init(std.testing.allocator);
+    var static_owner: std.heap.FixedBufferAllocator = .init(&.{});
+    try both.init(std.testing.allocator, .init(&static_owner), std.testing.io, &environ, .{ .counter = .{ .start = 40 } });
+    defer both.deinit();
+
+    var buffer: [256]u8 = undefined;
+    var scratch_owner: std.heap.FixedBufferAllocator = .init(&buffer);
+    var message: ErrorMessage = .{};
+    try std.testing.expectEqual(41, try both.execute(.@"counter.next", &{}, .init(&scratch_owner), &message));
+    try std.testing.expect(try both.execute(.@"echo.ping", &{}, .init(&scratch_owner), &message));
+    try std.testing.expectEqual(42, try both.execute(.@"counter.next", &{}, .init(&scratch_owner), &message));
 }

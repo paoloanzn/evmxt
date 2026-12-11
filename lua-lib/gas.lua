@@ -7,7 +7,7 @@
     in wei supplied as nonnegative integers or 0x hex strings up to 32 bytes,
     and the priority fee must not be greater than the maximum fee.
 
-    Usage: create the settings and pass them to the set_gas operation, treating
+    Usage: create the settings and pass them to the evm.set_gas operation, treating
     the resulting object as read-only so its validated values stay consistent:
 
     local Gas = require("lua-lib.gas").Gas
@@ -16,7 +16,7 @@
         max_priority_fee_per_gas = 1000000000,
         max_fee_per_gas = 30000000000
     })
-    local op = Op.new("set_gas", gas)
+    local op = Op.new("evm.set_gas", gas)
 ]]--
 
 local M = {}

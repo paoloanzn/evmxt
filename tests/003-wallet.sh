@@ -13,7 +13,7 @@ cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
 return {
     main = function()
-        local wallet = coroutine.yield(Op.new("wallet_create", nil))
+        local wallet = coroutine.yield(Op.new("evm.wallet_create", nil))
         for _, field in ipairs({ { "private_key", 66 }, { "public_key", 130 }, { "address", 42 } }) do
             local value = wallet[field[1]]
             print(field[1], type(value) == "string" and #value == field[2]
@@ -34,8 +34,8 @@ cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
 return {
     main = function()
-        local a = coroutine.yield(Op.new("wallet_create", nil))
-        local b = coroutine.yield(Op.new("wallet_create", nil))
+        local a = coroutine.yield(Op.new("evm.wallet_create", nil))
+        local b = coroutine.yield(Op.new("evm.wallet_create", nil))
         print(a.private_key ~= b.private_key, a.address ~= b.address)
     end
 }
@@ -52,9 +52,9 @@ local Op = require("lua-lib.ops").Op
 local ping = Call.compile("ping", {})
 return {
     main = function()
-        local wallet = coroutine.yield(Op.new("wallet_create", nil))
-        print(coroutine.yield(Op.new("set_wallet", wallet.private_key)))
-        local sender = coroutine.yield(Op.new("eth_call", ping(),
+        local wallet = coroutine.yield(Op.new("evm.wallet_create", nil))
+        print(coroutine.yield(Op.new("evm.set_wallet", wallet.private_key)))
+        local sender = coroutine.yield(Op.new("evm.eth_call", ping(),
             "0x000000000000000000000000000000000000dead"))
         print(sender == wallet.address)
     end
@@ -75,8 +75,8 @@ cat > program.lua <<LUA
 local Op = require("lua-lib.ops").Op
 return {
     main = function()
-        print(coroutine.yield(Op.new("set_wallet", "$KEY")))
-        print(coroutine.yield(Op.new("get_nonce", nil)))
+        print(coroutine.yield(Op.new("evm.set_wallet", "$KEY")))
+        print(coroutine.yield(Op.new("evm.get_nonce", nil)))
     end
 }
 LUA
@@ -94,9 +94,9 @@ cat > program.lua <<LUA
 local Op = require("lua-lib.ops").Op
 return {
     main = function()
-        coroutine.yield(Op.new("set_wallet", "$KEY"))
-        coroutine.yield(Op.new("set_wallet", "0x" .. string.rep("0", 63) .. "1"))
-        print(coroutine.yield(Op.new("get_nonce", nil)))
+        coroutine.yield(Op.new("evm.set_wallet", "$KEY"))
+        coroutine.yield(Op.new("evm.set_wallet", "0x" .. string.rep("0", 63) .. "1"))
+        print(coroutine.yield(Op.new("evm.get_nonce", nil)))
     end
 }
 LUA
@@ -115,7 +115,7 @@ LUA
 expect_process 'T3.6: wallet_create refuses a payload' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: wallet_create does not accept data
+(c) error: evm.wallet_create does not accept data
 STDERR
 
 cat > program.lua <<'LUA'
@@ -124,7 +124,7 @@ LUA
 expect_process 'T3.7: set_wallet requires a string key' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: set_wallet requires a private_key
+(c) error: evm.set_wallet requires a private_key
 STDERR
 
 for invalid in \
@@ -137,7 +137,7 @@ do
 local Op = require("lua-lib.ops").Op
 return {
     main = function()
-        coroutine.yield(Op.new("set_wallet", "${invalid#*:}"))
+        coroutine.yield(Op.new("evm.set_wallet", "${invalid#*:}"))
         print("unreachable")
     end
 }
@@ -151,7 +151,7 @@ done
 
 cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
-return { main = function() print(coroutine.yield(Op.new("get_nonce", nil))) end }
+return { main = function() print(coroutine.yield(Op.new("evm.get_nonce", nil))) end }
 LUA
 expect_process 'T3.9: get_nonce without a wallet returns -1 and sends no request' 0 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'

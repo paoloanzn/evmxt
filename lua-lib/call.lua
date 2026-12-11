@@ -20,7 +20,7 @@
     local Call = require("lua-lib.call").Call
     local Op = require("lua-lib.ops").Op
     local transfer = Call.compile("transfer", { "address", "uint256" })
-    local op = Op.new("call", transfer(recipient, amount), token)
+    local op = Op.new("evm.call", transfer(recipient, amount), token)
 ]]--
 
 local M = {}

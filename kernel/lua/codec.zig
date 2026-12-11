@@ -6,7 +6,8 @@
 //!
 //! - `void`: the data must be nil.
 //! - A type that declares `fromLua(co, op, data, s, message) Error!T` reads
-//!   itself, from the stack indices of the Op table and its data.
+//!   itself, from the stack indices of the Op table and its data. If it
+//!   reads Op.to, it declares `takes_destination = true`.
 //! - A type that declares `parse(text: []const u8) ?T`: the data is a string.
 //! - Any other struct: the data is a table, read raw field by field by name.
 //!   A field is an integer (a Lua integer in range), a bool, `[N]u8` (a
@@ -19,6 +20,8 @@
 //!
 //! `push` hands a result to Lua: a bool, an integer within Lua's range, bytes
 //! as a string, or a struct as a table of its fields.
+//!
+//! `readConfig` reads a Machine's settings from config.lua.
 
 const std = @import("std");
 const lua = @import("main.zig");
@@ -81,6 +84,45 @@ pub fn read(comptime T: type, name: []const u8, co: Lua, op: c_int, s: Scratch, 
     return value;
 }
 
+/// Read the table at `index` as T, a struct whose fields all have defaults,
+/// leaving the stack as it was. A nil field keeps its default, a struct
+/// field is a nested table, and any other field is read as `read` reads a
+/// table's fields, or is a string as `[:0]const u8`. A failure names the
+/// field by its `path`, as "<path>.<field> must be ...". Slices in the
+/// result point into `s`.
+pub fn readConfig(comptime T: type, comptime path: []const u8, co: Lua, index: c_int, s: Scratch, message: *ErrorMessage) Error!T {
+    const top = co.getTop();
+    defer co.setTop(top);
+    const table = co.absIndex(index);
+    if (!co.checkStack(2)) return message.fail("{s}: Lua stack overflow", .{path});
+    var value: T = .{};
+    const info = @typeInfo(T).@"struct";
+    inline for (info.field_names, info.field_types) |field_name, Field| {
+        const field_path = path ++ "." ++ field_name;
+        const kind = co.rawGetField(table, field_name);
+        if (kind != .nil) {
+            if (@typeInfo(Field) == .@"struct") {
+                if (kind != .table) return message.fail("{s} must be a table", .{field_path});
+                @field(value, field_name) = try readConfig(Field, field_path, co, -1, s, message);
+            } else {
+                @field(value, field_name) = try readField(Field, co, s) orelse
+                    return message.fail("{s} must be " ++ comptime kindName(Field), .{field_path});
+            }
+        }
+        co.pop(1);
+    }
+    return value;
+}
+
+fn kindName(comptime F: type) []const u8 {
+    return switch (@typeInfo(F)) {
+        .bool => "a boolean",
+        .int => "an integer in range",
+        .array, .pointer => "a string",
+        else => @compileError(@typeName(F) ++ " cannot be read from Lua"),
+    };
+}
+
 /// The value on top of the stack as F, or null if it is not one.
 fn readField(comptime F: type, co: Lua, s: Scratch) Scratch.Error!?F {
     switch (@typeInfo(F)) {
@@ -96,11 +138,17 @@ fn readField(comptime F: type, co: Lua, s: Scratch) Scratch.Error!?F {
         },
         .pointer => {
             const text = co.stringAt(-1) orelse return null;
+            if (F == [:0]const u8) {
+                const copy = try s.alloc(u8, text.len + 1);
+                @memcpy(copy[0..text.len], text);
+                copy[text.len] = 0;
+                return copy[0..text.len :0];
+            }
             const copy = try s.alloc(u8, text.len);
             @memcpy(copy, text);
             return copy;
         },
-        else => unreachable,
+        else => @compileError(@typeName(F) ++ " cannot be read from Lua"),
     }
 }
 
@@ -258,6 +306,37 @@ test "push: a struct becomes a table of its fields" {
     try testing.expectEqualStrings("ab", vm.stringAt(-1).?);
     _ = vm.rawGetField(-4, "name");
     try testing.expectEqualStrings("evm", vm.stringAt(-1).?);
+}
+
+test "readConfig: defaults, nested tables and named failures" {
+    const Chain = struct { url: [:0]const u8 = "", retries: u8 = 3 };
+    const Config = struct { a: Chain = .{}, b: Chain = .{ .url = "b" } };
+    const gpa = testing.allocator;
+    const vm = Lua.init(&gpa) orelse return error.OutOfMemory;
+    defer vm.close();
+    var scratch: [256]u8 = undefined;
+    var scratch_owner: std.heap.FixedBufferAllocator = .init(&scratch);
+    var message: ErrorMessage = .{};
+
+    try testing.expect(vm.loadString("return { a = { url = 'http://a', retries = 5 }, other = 1 }") and vm.pcall(0, 1));
+    const config = try readConfig(Config, "global_config", vm, -1, .init(&scratch_owner), &message);
+    try testing.expectEqualStrings("http://a", config.a.url);
+    try testing.expectEqual(0, config.a.url.ptr[config.a.url.len]);
+    try testing.expectEqual(5, config.a.retries);
+    try testing.expectEqualStrings("b", config.b.url);
+    try testing.expectEqual(3, config.b.retries);
+    try testing.expectEqual(1, vm.getTop());
+
+    const bad = [_]struct { [:0]const u8, []const u8 }{
+        .{ "return { a = 1 }", "global_config.a must be a table" },
+        .{ "return { b = { url = 5 } }", "global_config.b.url must be a string" },
+        .{ "return { b = { retries = 300 } }", "global_config.b.retries must be an integer in range" },
+    };
+    for (bad) |case| {
+        try testing.expect(vm.loadString(case[0]) and vm.pcall(0, 1));
+        try testing.expectError(error.OperationFailed, readConfig(Config, "global_config", vm, -1, .init(&scratch_owner), &message));
+        try testing.expectEqualStrings(case[1], message.text);
+    }
 }
 
 test "shape: what Op.new accepts" {

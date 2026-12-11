@@ -64,7 +64,7 @@ local function transfer_(recepient, token_symbol, amount)
         return
     end
     local op = Op.new(
-                        "call",
+                        "evm.call",
                         ERC20.transfer(recepient, units),
                         token.address
     )
@@ -79,7 +79,7 @@ Cli.add(Command.compile("/transfer", transfer_))
 -- init
 local function init()
         local chain_id = send_op(
-            Op.new("get_chain_id", nil)
+            Op.new("evm.get_chain_id", nil)
         )
         assert(chain_id == Chain.id, string.format(
             "chain_id is set to %s (%s), but rpc is pointing to %s",
@@ -92,7 +92,7 @@ local function init()
 
         if not address then
             wallet = send_op(
-                Op.new("wallet_create", nil)
+                Op.new("evm.wallet_create", nil)
             )
 
             assert(wallet_store.store(
@@ -100,10 +100,10 @@ local function init()
                         wallet["private_key"],
                         { name = "sec" }))
             print("New wallet created!")
-            assert(send_op(Op.new("set_wallet", wallet["private_key"])))
+            assert(send_op(Op.new("evm.set_wallet", wallet["private_key"])))
         else
             wallet = assert(wallet_store.load(address))
-            assert(send_op(Op.new("set_wallet", tostring(wallet["private_key"]))))
+            assert(send_op(Op.new("evm.set_wallet", tostring(wallet["private_key"]))))
             print("Loaded wallet:")
             for _, key in ipairs({"address", "public_key"}) do
                 print(string.format("%s: %s", tostring(key), tostring(wallet[key])))
@@ -126,14 +126,14 @@ local function init()
             end
         end
 
-        local nonce = send_op(Op.new("get_nonce", nil))
+        local nonce = send_op(Op.new("evm.get_nonce", nil))
         if nonce < 0 then 
             print("Failed to get nonce, verify an active wallet is set")
         else
             print(string.format("Nonce: %d", nonce))
         end
 
-        local eth_balance = send_op(Op.new("get_balance", nil))
+        local eth_balance = send_op(Op.new("evm.get_balance", nil))
         if not eth_balance then
             print("Failed to get eth balance")
         else
@@ -141,7 +141,7 @@ local function init()
         end
 
         -- Gas settings
-        assert(send_op(Op.new("set_gas", Gas.new({
+        assert(send_op(Op.new("evm.set_gas", Gas.new({
             gas_limit = 150000,
             max_priority_fee_per_gas = 1000000, -- 0.001 gwei
             max_fee_per_gas = 1000000000,       -- 1 gwei

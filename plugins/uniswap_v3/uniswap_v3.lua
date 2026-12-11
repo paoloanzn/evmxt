@@ -26,7 +26,7 @@
         sqrtPriceLimitX96,
     })
 
-    send_op(Op.new("call", swap, deployment.router))
+    send_op(Op.new("evm.call", swap, deployment.router))
 ]]--
 
 local Call = require("lua-lib.call").Call
@@ -76,7 +76,7 @@ function M.quoteAmountOutMinimum(params, slippage, quoter)
     assert(type(slippage) == "number" and slippage >= 0 and slippage < 1,
         "slippage must be a fraction in [0, 1)")
     assert(quoter ~= nil, "QuoterV2 address required")
-    local result = send_op(Op.new("eth_call", quoteExactInputSingle(params), quoter))
+    local result = send_op(Op.new("evm.eth_call", quoteExactInputSingle(params), quoter))
     assert(type(result) == "string" and #result == 258
         and result:match("^0x[0-9a-fA-F]+$"), "Invalid QuoterV2 response")
     local factor = 1000000 - math.ceil(slippage * 1000000)

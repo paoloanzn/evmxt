@@ -46,6 +46,9 @@ pub const Call = struct {
 
     pub const lua_class: codec.Class = .{ .module = "lua-lib.call", .name = "Call" };
 
+    /// It reads its destination from Op.to.
+    pub const takes_destination = true;
+
     pub fn fromLua(co: Lua, op: c_int, data: c_int, s: Scratch, message: *ErrorMessage) Error!Call {
         if (!co.checkStack(1)) return message.fail("invalid call operation stack", .{});
         _ = co.rawGetField(op, "to");
