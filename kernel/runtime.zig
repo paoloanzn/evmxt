@@ -443,26 +443,26 @@ pub fn Set(comptime machines: anytype) type {
             break :size total;
         };
 
-        /// The index in `members` of the machine that runs `op`.
-        fn memberIndex(comptime op: Operation) usize {
-            var first: usize = 0;
-            for (members, 0..) |M, i| {
-                const count = std.meta.tags(M.Operation).len;
-                if (@backingInt(op) < first + count) return i;
-                first += count;
+        /// Which member runs each operation, and as which of its own.
+        const routes = routes: {
+            var list: [operation_names.len]struct { member: usize, index: u8 } = undefined;
+            var next: usize = 0;
+            for (members, 0..) |M, member| {
+                for (0..std.meta.tags(M.Operation).len) |index| {
+                    list[next] = .{ .member = member, .index = index };
+                    next += 1;
+                }
             }
-            unreachable;
-        }
+            break :routes list;
+        };
 
         fn Member(comptime op: Operation) type {
-            return members[memberIndex(op)];
+            return members[routes[@backingInt(op)].member];
         }
 
-        /// `op` as its machine's own operation.
+        /// `op` as its machine's own operation, which is numbered by order.
         fn memberOperation(comptime op: Operation) Member(op).Operation {
-            var first: usize = 0;
-            for (members[0..memberIndex(op)]) |M| first += std.meta.tags(M.Operation).len;
-            return std.meta.tags(Member(op).Operation)[@backingInt(op) - first];
+            return @fromBackingInt(routes[@backingInt(op)].index);
         }
 
         pub fn Request(comptime op: Operation) type {
