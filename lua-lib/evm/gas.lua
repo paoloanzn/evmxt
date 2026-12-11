@@ -10,7 +10,7 @@
     Usage: create the settings and pass them to the evm.set_gas operation, treating
     the resulting object as read-only so its validated values stay consistent:
 
-    local Gas = require("lua-lib.gas").Gas
+    local Gas = require("lua-lib.evm.gas").Gas
     local gas = Gas.new({
         gas_limit = 21000,
         max_priority_fee_per_gas = 1000000000,

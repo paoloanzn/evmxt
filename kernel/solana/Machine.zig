@@ -10,6 +10,7 @@ const base58 = @import("base58.zig");
 const codec = @import("../lua/codec.zig");
 const datastruct = @import("../datastruct/main.zig");
 const lua = @import("../lua/main.zig");
+const lua_borsh = @import("lua_borsh.zig");
 const rpc = @import("../rpc/main.zig");
 const tx = @import("tx.zig");
 
@@ -62,14 +63,14 @@ pub const Operation = enum(u8) {
     get_balance = 2,
     get_slot = 3,
     get_latest_blockhash = 4,
-    send_transaction = 5,
+    call = 5,
 };
 
 /// What the operation takes from Lua (see kernel/lua/codec.zig).
 pub fn Request(comptime op: Operation) type {
     return switch (op) {
         .set_wallet => KeyInput,
-        .send_transaction => TransactionInput,
+        .call => lua_borsh.Instructions,
         .wallet_create, .get_balance, .get_slot, .get_latest_blockhash => void,
     };
 }
@@ -80,7 +81,7 @@ pub fn Result(comptime op: Operation) type {
         .wallet_create => NewWallet,
         .set_wallet => bool,
         .get_balance, .get_slot => i64,
-        .get_latest_blockhash, .send_transaction => []const u8,
+        .get_latest_blockhash, .call => []const u8,
     };
 }
 
@@ -92,7 +93,7 @@ pub fn execute(m: *Machine, comptime op: Operation, request: *const Request(op),
         .get_balance => return m.getBalance(s, message),
         .get_slot => return m.getSlot(s, message),
         .get_latest_blockhash => return base58.encodeAlloc(s, &try m.latestBlockhash(s, message, "solana.get_latest_blockhash")),
-        .send_transaction => return m.sendTransaction(s, message, request),
+        .call => return m.call(s, message, request),
     }
 }
 
@@ -109,72 +110,6 @@ pub const KeyInput = struct {
 
     pub fn parse(text: []const u8) ?KeyInput {
         return .{ .bytes = base58.decode(Ed25519.SecretKey.encoded_length, text) orelse return null };
-    }
-};
-
-/// send_transaction's input: a Transaction object (lua-lib/transaction.lua),
-/// a list of instructions run in order in one transaction that the active
-/// wallet pays for and signs.
-pub const TransactionInput = struct {
-    instructions: []const tx.Instruction,
-
-    pub const lua_class: codec.Class = .{ .module = "lua-lib.transaction", .name = "Transaction" };
-
-    const op_name = "solana.send_transaction";
-
-    /// Read `data.instructions`: each `{ program_id, accounts, data }`, with
-    /// each account `{ pubkey, signer, writable }` and keys in base58.
-    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *ErrorMessage) Error!TransactionInput {
-        if (!co.isTable(data)) return message.fail(op_name ++ " requires a Transaction", .{});
-        if (!co.checkStack(4)) return message.fail(op_name ++ ": Lua stack overflow", .{});
-        const top = co.getTop();
-        defer co.setTop(top);
-
-        if (co.rawGetField(data, "instructions") != .table) return message.fail("invalid Transaction: instructions must be a list", .{});
-        const list = co.getTop();
-        const count = co.rawLen(list);
-        if (count == 0) return message.fail("invalid Transaction: it has no instructions", .{});
-        const instructions = try s.alloc(tx.Instruction, std.math.cast(usize, count) orelse return error.ScratchFull);
-        for (instructions, 1..) |*instruction, n| {
-            if (co.rawGetIndex(list, @intCast(n)) != .table) return message.fail("invalid Transaction: instruction {d} must be a table", .{n});
-            const entry = co.getTop();
-            instruction.program_id = try readPubkey(co, entry, "program_id", message, n);
-            if (co.rawGetField(entry, "data") != .string) return message.fail("invalid Transaction: instruction {d} data must be a string", .{n});
-            const bytes = co.stringAt(-1).?;
-            const copy = try s.alloc(u8, bytes.len);
-            @memcpy(copy, bytes);
-            instruction.data = copy;
-            co.pop(1);
-
-            if (co.rawGetField(entry, "accounts") != .table) return message.fail("invalid Transaction: instruction {d} accounts must be a list", .{n});
-            const metas_index = co.getTop();
-            const metas = try s.alloc(tx.AccountMeta, std.math.cast(usize, co.rawLen(metas_index)) orelse return error.ScratchFull);
-            for (metas, 1..) |*meta, a| {
-                if (co.rawGetIndex(metas_index, @intCast(a)) != .table) return message.fail("invalid Transaction: instruction {d} account {d} must be a table", .{ n, a });
-                const account = co.getTop();
-                meta.pubkey = try readPubkey(co, account, "pubkey", message, n);
-                meta.signer = try readFlag(co, account, "signer", message, n);
-                meta.writable = try readFlag(co, account, "writable", message, n);
-                co.pop(1);
-            }
-            instruction.accounts = metas;
-            co.setTop(entry - 1);
-        }
-        return .{ .instructions = instructions };
-    }
-
-    fn readPubkey(co: Lua, table: c_int, comptime field: [:0]const u8, message: *ErrorMessage, n: usize) Error!tx.Pubkey {
-        _ = co.rawGetField(table, field);
-        defer co.pop(1);
-        return base58.decode(32, co.stringAt(-1) orelse "") orelse
-            return message.fail("invalid Transaction: instruction {d} " ++ field ++ " must be a base58 public key", .{n});
-    }
-
-    fn readFlag(co: Lua, table: c_int, comptime field: [:0]const u8, message: *ErrorMessage, n: usize) Error!bool {
-        _ = co.rawGetField(table, field);
-        defer co.pop(1);
-        if (!co.isBoolean(-1)) return message.fail("invalid Transaction: instruction {d} account " ++ field ++ " must be a boolean", .{n});
-        return co.toBoolean(-1);
     }
 };
 
@@ -236,15 +171,15 @@ fn latestBlockhash(m: *Machine, s: Scratch, message: *ErrorMessage, comptime op_
     return base58.decode(32, latest.value.blockhash) orelse return message.fail("getLatestBlockhash returned an invalid blockhash", .{});
 }
 
-/// Sign a transaction running the instructions with the active wallet as
-/// payer and only signer, against a fresh blockhash, send it, and return
+/// Sign one transaction running the calls in order, with the active wallet
+/// as payer and only signer, against a fresh blockhash, send it, and return
 /// its signature, which is its ID.
-fn sendTransaction(m: *Machine, s: Scratch, message: *ErrorMessage, input: *const TransactionInput) Error![]const u8 {
-    const op_name = "solana.send_transaction";
+fn call(m: *Machine, s: Scratch, message: *ErrorMessage, input: *const lua_borsh.Instructions) Error![]const u8 {
+    const op_name = "solana.call";
     const wallet = m.state.ptr(keys.wallet) orelse return message.fail(op_name ++ " requires an active wallet", .{});
     const blockhash = try m.latestBlockhash(s, message, op_name);
 
-    const raw = tx.encodeSigned(s, wallet, blockhash, input.instructions) catch |err| return switch (err) {
+    const raw = tx.encodeSigned(s, wallet, blockhash, input.list) catch |err| return switch (err) {
         error.ScratchFull => error.ScratchFull,
         error.OtherSigner => message.fail(op_name ++ ": only the active wallet can sign", .{}),
         error.TooManyAccounts => message.fail(op_name ++ ": more than {d} accounts", .{tx.max_accounts}),

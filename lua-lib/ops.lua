@@ -9,7 +9,7 @@
     operation's raw data, and an optional destination for calls.
 
     Usage: wrap a Call in an operation:
-    local Call = require("lua-lib.call").Call
+    local Call = require("lua-lib.evm.call").Call
     local Op = require("lua-lib.ops").Op
     local batch = Call.compile("batch", { "(bool,uint256[])[]" })
     local op = Op.new("evm.call", batch({ { true, { 1, 2 } }, { false, { 3 } } }), token)
@@ -42,13 +42,14 @@
     settings unchanged. The node supplies the default gas limit for execution.
     The evm.call operation submits a signed transaction and returns its hash.
 
-    On Solana, solana.send_transaction signs a Transaction of instructions
-    (lua-lib/transaction.lua) with the active wallet and returns its signature:
-    local Transaction = require("lua-lib.transaction").Transaction
-    send_op(Op.new("solana.set_wallet", secret_key_base58))
-    local signature = send_op(Op.new("solana.send_transaction", Transaction.new({
-        { program_id = program, accounts = { { pubkey = account, signer = false, writable = true } }, data = bytes },
-    })))
+    On Solana, solana.call takes a list of { call, target } pairs, signs them
+    as one transaction with the active wallet and returns its signature (see
+    lua-lib/solana/call.lua):
+    local SolanaCall = require("lua-lib.solana.call").Call
+    local setPrice = SolanaCall.compile("\3", { "u64" })
+    local signature = send_op(Op.new("solana.call", {
+        { setPrice(1000), { program = "ComputeBudget111111111111111111111111111111" } },
+    }))
 ]]--
 
 local M = {}

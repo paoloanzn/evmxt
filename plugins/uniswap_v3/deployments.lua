@@ -15,7 +15,7 @@
 ---@field quoter? string QuoterV2 address, if known.
 ---@field positionManager? string NonfungiblePositionManager address, if known.
 
-local Chain = require("lua-lib.chains")
+local Chain = require("lua-lib.evm.chains")
 
 ---@type table<Chain, UniswapV3Deployment>
 local M = {}

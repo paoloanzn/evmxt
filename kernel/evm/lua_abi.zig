@@ -1,4 +1,4 @@
-//! Reads a compiled Call (see lua-lib/call.lua) and its argument values from
+//! Reads a compiled Call (see lua-lib/evm/call.lua) and its argument values from
 //! Lua into an `abi.Value` tree, then encodes it as calldata. `Call` is the
 //! input of the operations that take one.
 //!
@@ -21,7 +21,7 @@ const Integer = lua.Integer;
 const Scratch = @import("../Scratch.zig");
 const Value = abi.Value;
 
-/// Type tags shared with lua-lib/compiler.lua.
+/// Type tags shared with lua-lib/evm/compiler.lua.
 const Kind = enum(Integer) {
     address = 1,
     bool = 2,
@@ -44,7 +44,7 @@ pub const Call = struct {
     to: eth.Address,
     calldata: []const u8,
 
-    pub const lua_class: codec.Class = .{ .module = "lua-lib.call", .name = "Call" };
+    pub const lua_class: codec.Class = .{ .module = "lua-lib.evm.call", .name = "Call" };
 
     /// It reads its destination from Op.to.
     pub const takes_destination = true;

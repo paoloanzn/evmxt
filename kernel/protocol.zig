@@ -32,6 +32,7 @@ pub fn write(comptime Machine: type, writer: *std.Io.Writer) std.Io.Writer.Error
         const payload = switch (comptime codec.shape(Request)) {
             .none => "nil",
             .string => "\"string\"",
+            .table => "\"table\"",
             .object => |class| class.name,
         };
         const destination = if (comptime takesDestination(Request)) ", true" else "";
@@ -66,7 +67,8 @@ test "write: one entry per operation" {
     var writer: std.Io.Writer = .fixed(&buffer);
     try write(Machine, &writer);
     const text = writer.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, text, "local Call = require(\"lua-lib.call\").Call\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "local Call = require(\"lua-lib.evm.call\").Call\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "    [\"solana.call\"] = { \"solana.call\", \"table\", 13 },\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "    [\"evm.call\"] = { \"evm.call\", Call, 0, true },\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "    [\"evm.set_wallet\"] = { \"evm.set_wallet\", \"string\", 3 },\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "    [\"solana.wallet_create\"] = { \"solana.wallet_create\", nil, 8 },\n") != null);

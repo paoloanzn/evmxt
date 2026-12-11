@@ -142,14 +142,14 @@ pub const KeyInput = struct {
     }
 };
 
-/// set_gas's input: a Gas object (lua-lib/gas.lua), with its fees as 32-byte
+/// set_gas's input: a Gas object (lua-lib/evm/gas.lua), with its fees as 32-byte
 /// big-endian strings.
 pub const GasInput = struct {
     gas_limit: u64,
     max_priority_fee_per_gas: [32]u8,
     max_fee_per_gas: [32]u8,
 
-    pub const lua_class: codec.Class = .{ .module = "lua-lib.gas", .name = "Gas" };
+    pub const lua_class: codec.Class = .{ .module = "lua-lib.evm.gas", .name = "Gas" };
     pub const expected = "a runtime context and a Gas object";
     pub const invalid = "invalid Gas object storage";
 };

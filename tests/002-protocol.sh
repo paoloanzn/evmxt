@@ -11,7 +11,7 @@
 
 cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
-local Gas = require("lua-lib.gas").Gas
+local Gas = require("lua-lib.evm.gas").Gas
 local function send(op) return coroutine.yield(op) end
 return {
     main = function()

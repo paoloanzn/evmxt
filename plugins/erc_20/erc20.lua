@@ -4,19 +4,19 @@
     Usage:
 
     local ERC20 = require("plugins.erc_20.erc20")
-    local Chain = require("lua-lib.chains").BASE
-    local Token = require("lua-lib.tokens").USDC[Chain]
+    local Chain = require("lua-lib.evm.chains").BASE
+    local Token = require("lua-lib.evm.tokens").USDC[Chain]
     local ops = require("lua-lib.ops")
     local Op, send_op = ops.Op, ops.send_op
     local spender = "0x....."
-    local recepient = "0x....."
-    local amount = 500
-    
-    send_op(Op.new("evm.call", approve(spender, amount * Token.decimals), Token.address))
-    send_op(Op.new("evm.call", transfer(recipient, amount * Token.decimals), Token.address))
+    local recipient = "0x....."
+    local amount = 500 * math.tointeger(10 ^ Token.decimals) -- 500 tokens, in base units
+
+    send_op(Op.new("evm.call", ERC20.approve(spender, amount), Token.address))
+    send_op(Op.new("evm.call", ERC20.transfer(recipient, amount), Token.address))
 ]]--
 
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 
 local M = {}
 

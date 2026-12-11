@@ -17,14 +17,14 @@
 
     Usage: compile a transfer once, then supply its arguments and destination:
 
-    local Call = require("lua-lib.call").Call
+    local Call = require("lua-lib.evm.call").Call
     local Op = require("lua-lib.ops").Op
     local transfer = Call.compile("transfer", { "address", "uint256" })
     local op = Op.new("evm.call", transfer(recipient, amount), token)
 ]]--
 
 local M = {}
-local compiler = require("lua-lib.compiler")
+local compiler = require("lua-lib.evm.compiler")
 
 ---@class Call
 ---@field selector string Four raw bytes.

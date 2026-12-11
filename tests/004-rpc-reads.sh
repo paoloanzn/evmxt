@@ -169,7 +169,7 @@ STDERR
 # eth_call -------------------------------------------------------------------
 
 cat > program.lua <<LUA
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local balanceOf = Call.compile("balanceOf", { "address" })
 return {
@@ -188,7 +188,7 @@ STDOUT
 STDERR
 
 cat > program.lua <<LUA
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local ping = Call.compile("ping", {})
 return {
@@ -208,7 +208,7 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local complex = Call.compile("complex", { "(bool,uint256[])[]", "string", "bytes",
     "int8", "bytes3", "address[2]", "uint256[]" })
@@ -231,7 +231,7 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local ping = Call.compile("ping", {})
 return {
@@ -259,7 +259,7 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local ping = Call.compile("ping", {})
 return { main = function() coroutine.yield({ index = 7, data = ping(), to = "0xdead" }) end }
 LUA
@@ -270,7 +270,7 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local set = Call.compile("set", { "uint8" })
 return {
@@ -286,7 +286,7 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local pair = Call.compile("pair", { "address[2]" })
 return {

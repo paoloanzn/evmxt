@@ -16,7 +16,8 @@
 //! Every input but `void` and `fromLua` types declares `expected`, what the
 //! data must be, failing as "<operation> requires <expected>", and `invalid`,
 //! the message for data of the right Lua type with wrong contents. A table
-//! input also declares `lua_class`, the `Class` whose objects it reads.
+//! input also declares `lua_class`, the `Class` whose objects it reads; a
+//! `fromLua` type without one reads a plain table.
 //!
 //! `push` hands a result to Lua: a bool, an integer within Lua's range, bytes
 //! as a string, or a struct as a table of its fields.
@@ -43,6 +44,7 @@ pub const Class = struct {
 pub const Shape = union(enum) {
     none,
     string,
+    table,
     object: Class,
 };
 
@@ -50,6 +52,7 @@ pub fn shape(comptime T: type) Shape {
     comptime checkInput(T);
     if (T == void) return .none;
     if (@hasDecl(T, "parse")) return .string;
+    if (!@hasDecl(T, "lua_class")) return .table;
     return .{ .object = T.lua_class };
 }
 
@@ -189,10 +192,7 @@ fn checkInput(comptime T: type) void {
     if (T == void) return;
     const name = @typeName(T);
     if (@typeInfo(T) != .@"struct") @compileError(name ++ ": an input is void or a struct");
-    if (@hasDecl(T, "fromLua")) {
-        if (!@hasDecl(T, "lua_class")) @compileError(name ++ " must declare lua_class: Class");
-        return;
-    }
+    if (@hasDecl(T, "fromLua")) return;
     inline for (.{ "expected", "invalid" }) |decl| {
         if (!@hasDecl(T, decl)) @compileError(name ++ " must declare " ++ decl ++ ": []const u8");
     }

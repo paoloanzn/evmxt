@@ -16,8 +16,8 @@ ADDRESS=0x2c7536e3605d9c16a7a3d7b1898e529396a65c23
 write_program() {
     skip=$1
     cat > program.lua <<LUA
-local Call = require("lua-lib.call").Call
-local Gas = require("lua-lib.gas").Gas
+local Call = require("lua-lib.evm.call").Call
+local Gas = require("lua-lib.evm.gas").Gas
 local Op = require("lua-lib.ops").Op
 local transfer = Call.compile("transfer", { "address", "uint256" })
 local skip = "$skip"

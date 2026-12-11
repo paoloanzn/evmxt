@@ -10,16 +10,16 @@
     exectuted by the engine.
 ]]--
 
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local ops = require("lua-lib.ops")
 local Op, send_op = ops.Op, ops.send_op
-local Gas = require("lua-lib.gas").Gas
+local Gas = require("lua-lib.evm.gas").Gas
 local wallet_store = require("lua-lib.wallet")
-local tokens = require("lua-lib.tokens")
+local tokens = require("lua-lib.evm.tokens")
 local cli = require("cli")
 local Cli, Command = cli.Cli, cli.Command
 
-local Chain = require("lua-lib.chains").BASE
+local Chain = require("lua-lib.evm.chains").BASE
 local ERC20 = require("plugins.erc_20.erc20")
 
 --[[

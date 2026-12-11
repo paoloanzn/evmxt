@@ -47,7 +47,7 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local ping = Call.compile("ping", {})
 return {

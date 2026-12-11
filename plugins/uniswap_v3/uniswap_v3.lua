@@ -4,7 +4,7 @@
     Usage:
 
     local UniswapV3 = require("plugins.uniswap_v3.uniswap_v3")
-    local Chain = require("lua-lib.chains").BASE
+    local Chain = require("lua-lib.evm.chains").BASE
     local deployment = require("plugins.uniswap_v3.deployments")[Chain]
     local ops = require("lua-lib.ops")
     local Op, send_op = ops.Op, ops.send_op
@@ -29,7 +29,7 @@
     send_op(Op.new("evm.call", swap, deployment.router))
 ]]--
 
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local ops = require("lua-lib.ops")
 local Op, send_op = ops.Op, ops.send_op
 
