@@ -135,7 +135,7 @@ local native
 local directory = assert(debug.getinfo(1, "S").source:match("^@(.*/)"))
 local function selector(signature)
     if not native then
-        native = assert(package.loadlib(directory .. "extensions/extensions.so",
+        native = assert(package.loadlib(directory .. "../extensions/extensions.so",
             "luaopen_compiler_native"))()
     end
     return native.selector(signature)

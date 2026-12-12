@@ -38,11 +38,14 @@ Failed to load configuration: cannot open config.lua: No such file or directory
 STDERR
 mv config.lua.saved config.lua
 
-expect_process 'T1.5: config.lua without RPC_URL leaves rpc_url unset' 1 \
+cp config.lua config.lua.saved
+printf 'global_config = { evm = { rpc_url = 5 } }\n' > config.lua
+expect_process 'T1.5: a chain setting of the wrong type stops startup' 1 \
     "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-global_config.rpc_url must be a string
+global_config.evm.rpc_url must be a string
 STDERR
+mv config.lua.saved config.lua
 
 cp config.lua config.lua.saved
 printf 'rpc_url = "http://127.0.0.1:9/"\n' > config.lua

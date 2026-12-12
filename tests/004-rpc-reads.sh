@@ -15,7 +15,7 @@ cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
 return {
     main = function()
-        local id = coroutine.yield(Op.new("get_chain_id", nil))
+        local id = coroutine.yield(Op.new("evm.get_chain_id", nil))
         print(math.type(id), id)
     end
 }
@@ -86,7 +86,7 @@ LUA
 expect_process 'T4.8: get_chain_id refuses a payload without a request' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: get_chain_id does not accept data
+(c) error: evm.get_chain_id does not accept data
 STDERR
 
 # get_nonce ------------------------------------------------------------------
@@ -95,8 +95,8 @@ cat > program.lua <<LUA
 local Op = require("lua-lib.ops").Op
 return {
     main = function()
-        coroutine.yield(Op.new("set_wallet", "$KEY"))
-        print(coroutine.yield(Op.new("get_nonce", nil)))
+        coroutine.yield(Op.new("evm.set_wallet", "$KEY"))
+        print(coroutine.yield(Op.new("evm.get_nonce", nil)))
     end
 }
 LUA
@@ -124,8 +124,8 @@ cat > program.lua <<LUA
 local Op = require("lua-lib.ops").Op
 return {
     main = function()
-        coroutine.yield(Op.new("set_wallet", "$KEY"))
-        print(coroutine.yield(Op.new("get_balance", nil)))
+        coroutine.yield(Op.new("evm.set_wallet", "$KEY"))
+        print(coroutine.yield(Op.new("evm.get_balance", nil)))
     end
 }
 LUA
@@ -158,23 +158,23 @@ STDERR
 
 cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
-return { main = function() print(coroutine.yield(Op.new("get_balance", nil))) end }
+return { main = function() print(coroutine.yield(Op.new("evm.get_balance", nil))) end }
 LUA
 expect_process 'T4.14: get_balance without a wallet fails without a request' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: get_balance requires an active wallet
+(c) error: evm.get_balance requires an active wallet
 STDERR
 
 # eth_call -------------------------------------------------------------------
 
 cat > program.lua <<LUA
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local balanceOf = Call.compile("balanceOf", { "address" })
 return {
     main = function()
-        print(coroutine.yield(Op.new("eth_call", balanceOf("$ADDRESS"), "$TOKEN")))
+        print(coroutine.yield(Op.new("evm.eth_call", balanceOf("$ADDRESS"), "$TOKEN")))
     end
 }
 LUA
@@ -188,13 +188,13 @@ STDOUT
 STDERR
 
 cat > program.lua <<LUA
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local ping = Call.compile("ping", {})
 return {
     main = function()
-        coroutine.yield(Op.new("set_wallet", "$KEY"))
-        print(coroutine.yield(Op.new("eth_call", ping(), "$TOKEN")))
+        coroutine.yield(Op.new("evm.set_wallet", "$KEY"))
+        print(coroutine.yield(Op.new("evm.eth_call", ping(), "$TOKEN")))
     end
 }
 LUA
@@ -208,7 +208,7 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local complex = Call.compile("complex", { "(bool,uint256[])[]", "string", "bytes",
     "int8", "bytes3", "address[2]", "uint256[]" })
@@ -217,7 +217,7 @@ local call = complex({ { true, { 1, 2 } }, { false, { 3 } } }, "hello", "\xde\xa
     "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" }, {})
 return {
     main = function()
-        print(coroutine.yield(Op.new("eth_call", call, "0x000000000000000000000000000000000000dead")))
+        print(coroutine.yield(Op.new("evm.eth_call", call, "0x000000000000000000000000000000000000dead")))
     end
 }
 LUA
@@ -231,12 +231,12 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local ping = Call.compile("ping", {})
 return {
     main = function()
-        print(coroutine.yield(Op.new("eth_call", ping(), "0x000000000000000000000000000000000000dead")))
+        print(coroutine.yield(Op.new("evm.eth_call", ping(), "0x000000000000000000000000000000000000dead")))
     end
 }
 LUA
@@ -259,7 +259,7 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local ping = Call.compile("ping", {})
 return { main = function() coroutine.yield({ index = 7, data = ping(), to = "0xdead" }) end }
 LUA
@@ -270,12 +270,12 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local set = Call.compile("set", { "uint8" })
 return {
     main = function()
-        coroutine.yield(Op.new("eth_call", set(256), "0x000000000000000000000000000000000000dead"))
+        coroutine.yield(Op.new("evm.eth_call", set(256), "0x000000000000000000000000000000000000dead"))
     end
 }
 LUA
@@ -286,12 +286,12 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-local Call = require("lua-lib.call").Call
+local Call = require("lua-lib.evm.call").Call
 local Op = require("lua-lib.ops").Op
 local pair = Call.compile("pair", { "address[2]" })
 return {
     main = function()
-        coroutine.yield(Op.new("eth_call", pair({ "0x000000000000000000000000000000000000dead" }),
+        coroutine.yield(Op.new("evm.eth_call", pair({ "0x000000000000000000000000000000000000dead" }),
             "0x000000000000000000000000000000000000dead"))
     end
 }

@@ -100,8 +100,9 @@ FAIL: T2.2: yielding a value that is not a table stops the program
 The cases pin down the following contract:
 
 - **Startup:** the kernel reads `config.lua` and then `program.lua` from its
-  working directory. `config.lua` must set `global_config.rpc_url` to a
-  string. `program.lua` must return a table with a `main` function, which the
+  working directory. `config.lua` must set `global_config` to a table,
+  with one table of settings per chain, such as `global_config.evm.rpc_url`,
+  a string. `program.lua` must return a table with a `main` function, which the
   kernel runs.
 - **Yield protocol:** `main` yields one table at a time. For an `Op` table
   (`index`, `data`, `to`), the kernel performs the operation, and the result

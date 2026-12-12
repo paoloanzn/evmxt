@@ -16,25 +16,25 @@ ADDRESS=0x2c7536e3605d9c16a7a3d7b1898e529396a65c23
 write_program() {
     skip=$1
     cat > program.lua <<LUA
-local Call = require("lua-lib.call").Call
-local Gas = require("lua-lib.gas").Gas
+local Call = require("lua-lib.evm.call").Call
+local Gas = require("lua-lib.evm.gas").Gas
 local Op = require("lua-lib.ops").Op
 local transfer = Call.compile("transfer", { "address", "uint256" })
 local skip = "$skip"
 local function send(op) return coroutine.yield(op) end
 return {
     main = function()
-        if not skip:find("wallet") then send(Op.new("set_wallet", "$KEY")) end
-        if not skip:find("chain") then send(Op.new("get_chain_id", nil)) end
-        if not skip:find("nonce") then send(Op.new("get_nonce", nil)) end
+        if not skip:find("wallet") then send(Op.new("evm.set_wallet", "$KEY")) end
+        if not skip:find("chain") then send(Op.new("evm.get_chain_id", nil)) end
+        if not skip:find("nonce") then send(Op.new("evm.get_nonce", nil)) end
         if not skip:find("gas") then
-            send(Op.new("set_gas", Gas.new({ gas_limit = 150000,
+            send(Op.new("evm.set_gas", Gas.new({ gas_limit = 150000,
                 max_priority_fee_per_gas = 1000000, max_fee_per_gas = "0x3b9aca00" })))
         end
         local call = transfer("0x000000000000000000000000000000000000dEaD", 1000000)
         local token = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-        print(send(Op.new("call", call, token)))
-        print(send(Op.new("call", call, token)))
+        print(send(Op.new("evm.call", call, token)))
+        print(send(Op.new("evm.call", call, token)))
     end
 }
 LUA
@@ -61,7 +61,7 @@ RPC
 expect_process 'T5.2: call without a wallet is refused before sending' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: call requires an active wallet
+(c) error: evm.call requires an active wallet
 STDERR
 
 write_program 'chain'
@@ -71,7 +71,7 @@ RPC
 expect_process 'T5.3: call without a chain ID is refused before sending' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: call requires chain ID
+(c) error: evm.call requires chain ID
 STDERR
 
 write_program 'nonce'
@@ -81,7 +81,7 @@ RPC
 expect_process 'T5.4: call without a nonce is refused before sending' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: call requires a nonce
+(c) error: evm.call requires a nonce
 STDERR
 
 write_program 'gas'
@@ -92,7 +92,7 @@ RPC
 expect_process 'T5.5: call without gas settings is refused before sending' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: call requires gas settings
+(c) error: evm.call requires gas settings
 STDERR
 
 write_program ''
@@ -124,7 +124,7 @@ LUA
 expect_process 'T5.8: set_gas requires a Gas object' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: set_gas requires a runtime context and a Gas object
+(c) error: evm.set_gas requires a runtime context and a Gas object
 STDERR
 
 cat > program.lua <<'LUA'
