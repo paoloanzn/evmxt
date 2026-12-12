@@ -1,50 +1,29 @@
 # AGENTS.md
 
-## Design
-
-- An abstraction must be stated in a few plain sentences that hold for every chain. If it cannot, it is the wrong abstraction.
-- Do not add helpers that only wrap plain data. They hide what the code does and add no meaning.
-
-## Code organization
-
-- A file whose main job is one type is that type (`const Name = @This();`), named after it in uppercase.
-- Any other file, including one exporting a generic type function, is a namespace named in lowercase.
-- A namespace with sub-files is a folder whose namespace file is `main.zig` inside it.
-- A namespace re-exports its sub-files' types, and its `test` block references each sub-file.
-
-## Memory
-
-- `Static`, `Scratch` and `gpa: std.mem.Allocator` are the only allowed allocators. Any other allocator is forbidden; CI enforces it.
-- A function's parameters declare the memory it may allocate: none means stack only.
-- Only startup code receives a `gpa`. Operations receive `Scratch` only.
-
-## Generic interfaces
-
-- Inject a swappable dependency as a comptime type parameter: `fn Name(comptime T: type) type`.
-- Only when there are two real implementations, or a test needs a fake.
-- Export the concrete instance next to the generic.
-- Document T's required and optional declarations.
-- Check required declarations at comptime with `@hasDecl` and their exact type, failing with `@compileError`.
-- Detect optional capabilities with `@hasDecl` and give each a default.
-
-## Chains
-
-- The kernel is multichain. Nothing chain-neutral is named after a chain: tests, operations, configuration and docs are organized by capability.
-- Each chain is a Machine in `kernel/<chain>/Machine.zig`. `main.zig` puts every chain in one `runtime.Set`.
-- Lua sees one list of operations named `<chain>.<operation>`. The kernel runs each operation on its own chain's Machine; Lua never handles chains.
-- `config.lua` gives each chain its own table in `global_config`, read into that Machine's `Config`.
-- Lua code for one chain lives in `lua-lib/<chain>/`, matching `kernel/<chain>/`. Chain-neutral Lua stays in `lua-lib/`.
-
-## Calls
-
-- A call is the bytes a program reads: a fixed prefix, then its arguments in the chain's format.
-- `Call.compile` fixes the prefix and the argument layout once, at program startup. A call then supplies only values.
-- Where a call goes is not part of the call: it is the chain's target, given with the Op.
-- The kernel encodes from compiled descriptors and never parses type strings per call. This is what makes calls fast; keep it for every chain.
-- A new argument type needs a new kernel encoder, not a Lua-side extension.
-
-## Plugins
-
-- The core gives primitives: `Call.compile`, Ops and their targets. It knows nothing about any specific program or protocol.
-- A plugin in `plugins/<protocol>/` holds what one protocol needs: its prefixes, argument types, targets and addresses.
-- A plugin function builds its calls from plain data, so every byte and account sent is visible in the plugin file.
+- An abstraction must be stated in a few plain sentences that hold for every chain. If it cannot be, it must not be added.
+- Helpers that only wrap plain data must not be added: they hide what the code does.
+- A file whose main job is one type must be that type (`const Name = @This();`) and be named after it in uppercase.
+- Any other file, including one exporting a generic type function, must be a namespace named in lowercase.
+- A namespace with sub-files must be a folder, with its namespace file as `main.zig` inside it.
+- A namespace must re-export its sub-files' types, and its `test` block must reference each sub-file.
+- Only `Static`, `Scratch` and `gpa: std.mem.Allocator` may allocate. Any other allocator is forbidden; CI enforces it.
+- A function's parameters must declare the memory it may allocate: none means stack only.
+- Only startup code may receive a `gpa`. Operations must receive `Scratch` only.
+- A swappable dependency must be injected as a comptime type parameter: `fn Name(comptime T: type) type`.
+- A generic must only be introduced when there are two real implementations, or a test needs a fake.
+- The concrete instance must be exported next to its generic.
+- A generic must document T's required and optional declarations.
+- Required declarations must be checked at comptime with `@hasDecl` and their exact type, failing with `@compileError`.
+- Optional capabilities must be detected with `@hasDecl`, each with a default.
+- The kernel is multichain: nothing chain-neutral may be named after a chain. Tests, operations, configuration and docs must be organized by capability.
+- Each chain must be implemented as a Machine in `kernel/<chain>/Machine.zig`, and `main.zig` must put every chain in one `runtime.Set`.
+- Lua must talk to the kernel only through one list of operations named `<chain>.<operation>`. Lua must stay ignorant of each chain's execution details in the kernel: an operation is a fixed interface and must not be bypassed.
+- Lua code for one chain must live in `lua-lib/<chain>/`, matching `kernel/<chain>/`. Chain-neutral Lua must stay in `lua-lib/`.
+- A call is the bytes a program reads: a fixed prefix, then its arguments in the chain's format. Every chain must build calls this way.
+- `Call.compile` must fix the prefix and the argument layout once, at program startup, so that a call supplies only values.
+- Where a call goes must not be part of the call: it must be the chain's target, given with the Op.
+- The kernel must encode calls from compiled descriptors and must never parse type strings per call. This is what makes calls fast.
+- A new argument type must be added as a kernel encoder, not as a Lua-side extension.
+- The core must only provide primitives (`Call.compile`, Ops and their targets) and must know nothing about any specific program or protocol.
+- What one protocol needs (its prefixes, argument types, targets and addresses) must live in a plugin in `plugins/<protocol>/`.
+- A plugin must build its calls from plain data, so that every byte and account it sends is visible in the plugin file.
