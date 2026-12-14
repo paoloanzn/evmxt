@@ -211,7 +211,7 @@ open connections at any time; opening one is not an exchange.
 | `close` | boolean | `false` | Close the connection after the replies. |
 
 ```json
-{"message":{"method":"post","id":"*","request":{"type":"info","payload":{"type":"meta"}}},"replies":[{"channel":"post","data":{"id":"$1"}}]}
+{"message":{"op":"subscribe","id":"*","topic":"trades"},"replies":[{"id":"$1","ok":true}]}
 ```
 
 A message that differs from the next exchange closes the connection, and the

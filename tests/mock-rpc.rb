@@ -23,9 +23,9 @@
 # the replies, "frames" splits each reply into that many frames, and "close"
 # then closes the connection:
 #
-#   {"message":{"method":"post","id":"*","request":{}},"replies":[{"id":"$1"}]}
-#   {"message":{"method":"ping"},"replies":[{"text":"not json"}],"close":true}
-#   {"message":{"method":"ping"},"replies":[{"a":1}],"ping":true,"frames":3}
+#   {"message":{"op":"echo","id":"*"},"replies":[{"id":"$1"}]}
+#   {"message":{"op":"status"},"replies":[{"text":"not json"}],"close":true}
+#   {"message":{"op":"status"},"replies":[{"a":1}],"ping":true,"frames":3}
 #
 # A "*" anywhere in params or message matches any value; the Nth match
 # replaces "$N": a string that is exactly "$N" becomes the matched value, and

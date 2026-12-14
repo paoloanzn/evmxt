@@ -7,10 +7,11 @@
 //! allocates nothing. A failed send or receive closes the connection, and
 //! the next send opens a new one.
 //!
-//! A node closes a connection it has received no message on for
-//! `max_idle`; pings do not count, as Hyperliquid's node shows. Before a
-//! send, a connection idle for half that is pinged and must answer within
-//! `reply_timeout`, and one idle for all of it is replaced.
+//! A node may close a connection it has received no message on for
+//! `max_idle`, and may not count pings as messages, so pings never reset
+//! that clock. Before a send, a connection idle for half that is pinged and
+//! must answer within `reply_timeout`, and one idle for all of it is
+//! replaced.
 //!
 //! Like curl, a proxy comes from the usual environment variables unless
 //! NO_PROXY covers the node's host; the connection is tunnelled through it
@@ -601,7 +602,7 @@ test "readHeader: refuses masked, extension and unknown frames" {
 }
 
 test "parseEndpoint: schemes, ports and targets" {
-    try testing.expectEqualDeep(Endpoint{ .host = "api.hyperliquid.xyz", .port = 443, .target = "/ws", .secure = true }, parseEndpoint("wss://api.hyperliquid.xyz/ws").?);
+    try testing.expectEqualDeep(Endpoint{ .host = "node.example.com", .port = 443, .target = "/ws", .secure = true }, parseEndpoint("wss://node.example.com/ws").?);
     try testing.expectEqualDeep(Endpoint{ .host = "127.0.0.1", .port = 8545, .target = "/", .secure = false }, parseEndpoint("ws://127.0.0.1:8545").?);
     try testing.expectEqualDeep(Endpoint{ .host = "node", .port = 80, .target = "/a?b=1", .secure = false }, parseEndpoint("ws://node/a?b=1#c").?);
     try testing.expectEqualStrings("/", parseEndpoint("ws://node?x").?.target);
@@ -625,8 +626,8 @@ test "handshake: request and accepted reply" {
     const key = "dGhlIHNhbXBsZSBub25jZQ==";
     var out: [256]u8 = undefined;
     var w: Io.Writer = .fixed(&out);
-    try writeHandshake(&w, parseEndpoint("wss://api.hyperliquid.xyz/ws").?, key);
-    try testing.expectEqualStrings("GET /ws HTTP/1.1\r\nHost: api.hyperliquid.xyz\r\nUpgrade: websocket\r\n" ++
+    try writeHandshake(&w, parseEndpoint("wss://node.example.com/ws").?, key);
+    try testing.expectEqualStrings("GET /ws HTTP/1.1\r\nHost: node.example.com\r\nUpgrade: websocket\r\n" ++
         "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", w.buffered());
     w = .fixed(&out);
     try writeHandshake(&w, parseEndpoint("ws://127.0.0.1:9000").?, key);
@@ -654,8 +655,8 @@ test "handshake: refused replies" {
 test "proxy tunnel: request and reply" {
     var out: [128]u8 = undefined;
     var w: Io.Writer = .fixed(&out);
-    try writeConnect(&w, parseEndpoint("wss://api.hyperliquid.xyz/ws").?, "Basic eDp5");
-    try testing.expectEqualStrings("CONNECT api.hyperliquid.xyz:443 HTTP/1.1\r\nHost: api.hyperliquid.xyz:443\r\n" ++
+    try writeConnect(&w, parseEndpoint("wss://node.example.com/ws").?, "Basic eDp5");
+    try testing.expectEqualStrings("CONNECT node.example.com:443 HTTP/1.1\r\nHost: node.example.com:443\r\n" ++
         "Proxy-Authorization: Basic eDp5\r\n\r\n", w.buffered());
     var r: Io.Reader = .fixed("HTTP/1.1 200 Connection Established\r\nVia: x\r\n\r\nTLS");
     try readConnectReply(&r);
