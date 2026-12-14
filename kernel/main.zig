@@ -10,12 +10,13 @@ const Lua = lua.Lua;
 pub const crypto = @import("crypto/main.zig");
 pub const evm = @import("evm/main.zig");
 pub const hex = @import("hex.zig");
+pub const hyperliquid = @import("hyperliquid/main.zig");
 pub const lua = @import("lua/main.zig");
 pub const solana = @import("solana/main.zig");
 
 /// The chains program.lua runs against, each configured by its table in
 /// global_config.
-pub const Machine = runtime.Set(.{ evm.Machine, solana.Machine });
+pub const Machine = runtime.Set(.{ evm.Machine, solana.Machine, hyperliquid.Machine });
 const Runtime = runtime.Runtime(Machine);
 
 /// The most text config.lua can hand the Machine, such as RPC URLs.
@@ -60,6 +61,7 @@ test {
     _ = @import("ErrorMessage.zig");
     _ = evm;
     _ = hex;
+    _ = hyperliquid;
     _ = lua;
     _ = @import("protocol.zig");
     _ = @import("rpc/main.zig");

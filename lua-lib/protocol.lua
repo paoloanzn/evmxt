@@ -19,4 +19,7 @@ return {
     ["solana.get_slot"] = { "solana.get_slot", nil, 11 },
     ["solana.get_latest_blockhash"] = { "solana.get_latest_blockhash", nil, 12 },
     ["solana.call"] = { "solana.call", "table", 13 },
+    ["hyperliquid.wallet_create"] = { "hyperliquid.wallet_create", nil, 14 },
+    ["hyperliquid.set_wallet"] = { "hyperliquid.set_wallet", "string", 15 },
+    ["hyperliquid.call"] = { "hyperliquid.call", "table", 16 },
 }

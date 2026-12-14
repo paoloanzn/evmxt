@@ -2,7 +2,8 @@
 # key the active signer. The active address is observable only through the
 # RPC requests that use it, so those cases check what the mock node receives.
 # Each chain keeps its own wallet. Expected secp256k1 addresses come from
-# eth-account and Ed25519 ones from solders, not from evmxt.
+# eth-account, Ed25519 ones from solders and Hyperliquid signatures from its
+# Python SDK, not from evmxt.
 
 : > no-rpc.jsonl
 KEY=0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318
@@ -379,3 +380,103 @@ expect_process 'T3.19: solana.set_wallet rejects a key whose public half does no
 STDOUT
 (c) error: invalid private_key: its public key does not match its seed
 STDERR
+
+# Hyperliquid wallets --------------------------------------------------------
+# hyperliquid.* keys are secp256k1 keys in hex, as on Ethereum. The active
+# wallet is observable through the signature it puts on a posted action: the
+# SDK's sign_l1_action of HL_ORDER with key HL_KEY at nonce 1700000000000.
+HL_KEY=0x1111111111111111111111111111111111111111111111111111111111111111
+HL_ORDER='{"type":"order","orders":[{"a":0,"b":true,"p":"30000","s":"0.1","r":false,"t":{"limit":{"tif":"Gtc"}}}],"grouping":"na"}'
+HL_SIGNATURE='{"r":"0x91d9635b2f88ce56ecd9f3dcccb260e082f803d92355d565dcc3490727fdff89","s":"0x4f4cb23727ac502db8d79f04119227f0977ce61c584e115c822969efad134f59","v":27}'
+
+cat > program.lua <<'LUA'
+local Op = require("lua-lib.ops").Op
+return {
+    main = function()
+        local wallet = coroutine.yield(Op.new("hyperliquid.wallet_create", nil))
+        for _, field in ipairs({ { "private_key", 66 }, { "address", 42 } }) do
+            local value = wallet[field[1]]
+            print(field[1], type(value) == "string" and #value == field[2]
+                and value:match("^0x[0-9a-f]+$") ~= nil)
+        end
+        local other = coroutine.yield(Op.new("hyperliquid.wallet_create", nil))
+        print(other.private_key ~= wallet.private_key, other.address ~= wallet.address)
+        print(coroutine.yield(Op.new("hyperliquid.set_wallet", wallet.private_key)))
+    end
+}
+LUA
+expect_process 'T3.20: hyperliquid.wallet_create returns a new lowercase 0x hex key and address' 0 \
+    ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+private_key	true
+address	true
+true	true
+true
+STDOUT
+STDERR
+
+# Lua that sets the hyperliquid wallets in $1 (Lua strings), in order, then
+# posts HL_ORDER at nonce 1700000000000.
+write_hl_wallet_program() {
+    cat > program.lua <<LUA
+local Call = require("lua-lib.hyperliquid.call").Call
+local Op = require("lua-lib.ops").Op
+local order = Call.compile("order", {
+    "orders: {a: uint, b: bool, p: decimal, s: decimal, r: bool, t: {limit: {tif: string}}}[]",
+    "grouping: string",
+})
+return {
+    main = function()
+        for _, key in ipairs({ $1 }) do
+            print(coroutine.yield(Op.new("hyperliquid.set_wallet", key)))
+        end
+        print(coroutine.yield(Op.new("hyperliquid.call", {
+            order({ { 0, true, "30000", "0.1", false, { { "Gtc" } } } }, "na"),
+            nonce = 1700000000000,
+        })))
+    end
+}
+LUA
+}
+# shellcheck disable=SC2016 # "$1" is the mock's capture, not a shell variable.
+printf '{"message":{"method":"post","id":"*","request":{"type":"action","payload":{"action":%s,"nonce":1700000000000,"signature":%s}}},"replies":[{"channel":"post","data":{"id":"$1","response":{"type":"action","payload":{"status":"ok","response":{"type":"order"}}}}}]}\n' \
+    "$HL_ORDER" "$HL_SIGNATURE" > rpc.jsonl
+
+write_hl_wallet_program "\"$KEY\", \"$HL_KEY\""
+expect_process 'T3.21: hyperliquid.set_wallet returns true and a later key replaces the active one' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+true
+true
+{"type":"order"}
+STDOUT
+STDERR
+
+cat > program.lua <<LUA
+local Call = require("lua-lib.hyperliquid.call").Call
+local Op = require("lua-lib.ops").Op
+local noop = Call.compile("noop", {})
+return {
+    main = function()
+        coroutine.yield(Op.new("evm.set_wallet", "$HL_KEY"))
+        coroutine.yield(Op.new("hyperliquid.call", { noop() }))
+    end
+}
+LUA
+expect_process 'T3.22: an EVM wallet is not a Hyperliquid wallet' 1 \
+    ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: hyperliquid.call requires an active wallet
+STDERR
+
+# zero: not a valid secp256k1 key, refused when the operation runs.
+for invalid in \
+    'short:0x1234' \
+    'non-hex:0x'"$(printf 'zz%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32)" \
+    'zero:0x0000000000000000000000000000000000000000000000000000000000000000'
+do
+    write_hl_wallet_program "\"${invalid#*:}\""
+    expect_process "T3.23: hyperliquid.set_wallet rejects an invalid key (${invalid%%:*})" 1 \
+        ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: invalid private_key: expected a 32-byte secp256k1 key in hex
+STDERR
+done

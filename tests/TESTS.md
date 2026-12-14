@@ -14,7 +14,8 @@ suite, what it covers, how the mock node behaves, and how to add a case.
    `zig build`.
 2. Each numbered file (`001-boot.sh` … `006-call-encoding.sh`) gets a fresh
    project directory. It holds a copy of `lua-lib/` and a default
-   `config.lua` that gives every chain `RPC_URL` as its node. All cases in a file share this
+   `config.lua` that gives every chain the mock as its node: `RPC_URL` for
+   EVM and Solana, `WS_URL` for Hyperliquid. All cases in a file share this
    directory, in order.
 3. A case writes `program.lua`, and when it needs a node, an exchange file
    listing the requests it expects.
@@ -127,15 +128,16 @@ The cases pin down the following contract:
 |---|---|---|
 | `001-boot.sh` | Configuration errors, loading `program.lua`, the shape of the returned table, errors in `main`. | 13 |
 | `002-protocol.sh` | Results flowing back into `main`, async sends and their promises, and malformed yields: a non-table, zero or two values, a bad or unknown index, an unknown or reused promise, bad data in an async Op. | 20 |
-| `003-wallet.sh` | `wallet_create` output, `set_wallet` key validation and replacement, a separate active wallet per chain, reads without a wallet. | 24 |
+| `003-wallet.sh` | `wallet_create` output, `set_wallet` key validation and replacement, a separate active wallet per chain, reads without a wallet. | 30 |
 | `004-rpc-reads.sh` | Chain ID, nonce, balances, slot, blockhash and `eth_call`: request params, result parsing, RPC and HTTP errors, missing wallet or node. | 29 |
-| `005-transactions.sh` | Signed EIP-1559 transfers and the nonce advancing; one signed transaction from a list of calls, a fresh blockhash per send, the wallet as only signer, unreadable targets; missing prerequisites, rejected sends, invalid replies. | 20 |
-| `006-call-encoding.sh` | Compiled calls encoded as ABI calldata and Borsh instruction data: every type, nesting, prefixes, and argument errors that name their path. | 17 |
+| `005-transactions.sh` | Signed EIP-1559 transfers and the nonce advancing; one signed transaction from a list of calls, a fresh blockhash per send, the wallet as only signer, unreadable targets; signed actions posted over WebSocket (hashed and EIP-712 typed data, vault, expiry, network, nonces from the clock), skipped messages, refusals and missing replies; missing prerequisites, rejected sends, invalid replies. | 37 |
+| `006-call-encoding.sh` | Compiled calls encoded as ABI calldata, Borsh instruction data and MessagePack actions: every type, nesting, prefixes, canonical decimals and hex, and argument errors that name their path. | 30 |
 
 Expected values were computed with implementations independent of evmxt:
 eth-account and eth_abi for EVM calldata, addresses, signed transactions and
 hashes; solders for Solana keys, addresses, signed transactions and
-signatures; borsh-construct for Borsh instruction data. They were never copied
+signatures; borsh-construct for Borsh instruction data; the Hyperliquid Python
+SDK for action signatures. They were never copied
 from evmxt's own output, so the cases check that encoding and signing are
 correct, not merely unchanged. These tools are not dependencies of the suite.
 The comment at the top of each file or section lists the inputs used.
@@ -149,8 +151,8 @@ the created address.
 WebSocket, on one port. It listens on `127.0.0.1` on a free port, runs the
 command with `RPC_URL` (`http://`) and `WS_URL` (`ws://`) pointing at itself,
 and exits with the command's exit status. The default `config.lua` gives every chain
-`RPC_URL`, so one mock answers both EVM and Solana requests, in the order the
-case lists them.
+`RPC_URL` or `WS_URL`, so one mock answers every chain's requests, in the
+order the case lists them.
 
 ```bash
 ruby tests/mock-rpc.rb EXCHANGES COMMAND [ARG...]

@@ -315,3 +315,188 @@ expect_process 'T5.18: solana.call requires a list of { call, target } pairs' 1 
 STDOUT
 (c) error: solana.call requires a list of { call, target } pairs
 STDERR
+
+# One signed action over WebSocket ------------------------------------------
+# hyperliquid.call signs one action with the active wallet and posts it with
+# its nonce and signature; the reply's response comes back as JSON text. An L1
+# action, such as an order, is signed by the hash of its MessagePack, nonce,
+# vault and expiry; a user-signed one, such as a transfer, as EIP-712 typed
+# data of its fields. Expected signatures come from the Hyperliquid Python SDK
+# (sign_l1_action, sign_user_signed_action with USD_SEND_SIGN_TYPES), with:
+#   key    HL_KEY = 32 bytes of 0x11 (address HL_ADDRESS)
+#   order  asset 0, buy 0.1 at 30000, limit Gtc, no reduce-only, grouping na
+#   nonce  1700000000000; expiry 1700000060000; vault 20 bytes of 0xab
+#   usdSend 1.5 to 0x...01
+# The SDK writes r and s without leading zeros; the kernel writes all 64
+# digits, which the server reads as the same numbers.
+HL_KEY=0x1111111111111111111111111111111111111111111111111111111111111111
+HL_ADDRESS=0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a
+HL_ORDER='{"type":"order","orders":[{"a":0,"b":true,"p":"30000","s":"0.1","r":false,"t":{"limit":{"tif":"Gtc"}}}],"grouping":"na"}'
+
+# Lua that sets HL_KEY unless $1 is "skip", then runs the Lua in $2 with
+# send, order (the compiled order Call), buy (one call of it) and usdSend.
+write_hl_program() {
+    cat > program.lua <<LUA
+local Call = require("lua-lib.hyperliquid.call").Call
+local Op = require("lua-lib.ops").Op
+local function send(name, data) return coroutine.yield(Op.new(name, data)) end
+local order = Call.compile("order", {
+    "orders: {a: uint, b: bool, p: decimal, s: decimal, r: bool,"
+        .. " t: {limit: {tif: string}?, trigger: {isMarket: bool, triggerPx: decimal, tpsl: string}?},"
+        .. " c: hex16?}[]",
+    "grouping: string",
+    "builder: {b: address, f: uint}?",
+})
+local usdSend = Call.compile("usdSend",
+    { "destination: string", "amount: decimal", "time: nonce" }, "HyperliquidTransaction:UsdSend")
+local buy = order({ { 0, true, "30000", "0.1", false, { { "Gtc" } } } }, "na", nil)
+return {
+    main = function()
+        if "$1" ~= "skip" then send("hyperliquid.set_wallet", "$HL_KEY") end
+        $2
+    end
+}
+LUA
+}
+
+# The exchange posting an action $1 with nonce $2 and signature $3 (r, s, v),
+# with extra payload fields $4, answered by the reply payload $5.
+hl_post() {
+    # shellcheck disable=SC2016 # "$1" is the mock's capture, not a shell variable.
+    printf '{"message":{"method":"post","id":"*","request":{"type":"action","payload":{"action":%s,"nonce":%s,"signature":%s%s}}},"replies":[{"channel":"post","data":{"id":"$1","response":{"type":"action","payload":%s}}}]}\n' \
+        "$1" "$2" "$3" "$4" "$5"
+}
+HL_OK='{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":77}}]}}}'
+
+write_hl_program '' 'print(send("hyperliquid.call", { buy, nil, nonce = 1700000000000 }))'
+hl_post "$HL_ORDER" 1700000000000 \
+    '{"r":"0x91d9635b2f88ce56ecd9f3dcccb260e082f803d92355d565dcc3490727fdff89","s":"0x4f4cb23727ac502db8d79f04119227f0977ce61c584e115c822969efad134f59","v":27}' \
+    '' "$HL_OK" > rpc.jsonl
+expect_process 'T5.19: an order is signed as an L1 action and its response returned as JSON' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+{"type":"order","data":{"statuses":[{"resting":{"oid":77}}]}}
+STDOUT
+STDERR
+
+write_hl_program '' 'print(send("hyperliquid.call", { buy,
+            { vault = "0xABABABABABABABABABABABABABABABABABABABAB", expires_after = 1700000060000 },
+            nonce = 1700000000000 }))'
+hl_post "$HL_ORDER" 1700000000000 \
+    '{"r":"0xea7126531dbb72861c3f1538c2e485e53913e271293d2da01d483ff8bc85777e","s":"0x4f28d32fc322da85dd2ee880c1f0e56763660e990ae6409dead60aa537d4e263","v":28}' \
+    ',"vaultAddress":"0xabababababababababababababababababababab","expiresAfter":1700000060000' "$HL_OK" > rpc.jsonl
+expect_process 'T5.20: a target vault and expiry are signed and sent with the action' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+{"type":"order","data":{"statuses":[{"resting":{"oid":77}}]}}
+STDOUT
+STDERR
+
+write_hl_program '' 'print(send("hyperliquid.call", { usdSend("0x0000000000000000000000000000000000000001", "1.50"), nonce = 1700000000000 }))'
+hl_post '{"type":"usdSend","destination":"0x0000000000000000000000000000000000000001","amount":"1.5","time":1700000000000,"hyperliquidChain":"Mainnet","signatureChainId":"0x66eee"}' \
+    1700000000000 \
+    '{"r":"0x5e71753cb2fe298123e9f799d57a998145d813ef07a8ecf1da9264ac8e5465f0","s":"0x12bfaa6e29f1938055ab3d2ffe3d7ac689ffacdb5711263bd6d3ddf2afe91aeb","v":27}' \
+    '' '{"status":"ok","response":{"type":"default"}}' > rpc.jsonl
+expect_process 'T5.21: a transfer is signed as EIP-712 typed data with its nonce as its time' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+{"type":"default"}
+STDOUT
+STDERR
+
+write_hl_program '' 'print(send("hyperliquid.call", { buy, nonce = 1700000000000 }))'
+hl_post "$HL_ORDER" 1700000000000 \
+    '{"r":"0x48839c01b7eea71933a3647d3cb8cd82827a4f0f071e1b480f3a8eb54a9cbb27","s":"0x05d7be810faf9a5e7dde07bd33dd0f7e905cc58f89dec479d2aa4d620722e452","v":27}' \
+    '' "$HL_OK" > rpc.jsonl
+cp config.lua default-config.lua
+printf '%s\n' 'global_config = { hyperliquid = { ws_url = os.getenv("WS_URL"), testnet = true } }' > config.lua
+expect_process 'T5.22: testnet = true signs for testnet' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+{"type":"order","data":{"statuses":[{"resting":{"oid":77}}]}}
+STDOUT
+STDERR
+cp default-config.lua config.lua
+
+# Without a nonce, the kernel takes the time in milliseconds, kept above the
+# last nonce. The mock answers each post with the nonce it received.
+write_hl_program '' 'local first = send("hyperliquid.call", { buy })
+        local second = send("hyperliquid.call", { buy, nonce = math.tointeger(tonumber(first)) })
+        local third = send("hyperliquid.call", { buy })
+        local now = os.time() * 1000
+        print(math.abs(first - now) < 60000, second == first, third > first)'
+for _ in 1 2 3; do
+    cat <<'RPC'
+{"message":{"method":"post","id":"*","request":{"type":"action","payload":{"action":"*","nonce":"*","signature":"*"}}},"replies":[{"channel":"post","data":{"id":"$1","response":{"type":"action","payload":{"status":"ok","response":"$3"}}}}]}
+RPC
+done > rpc.jsonl
+expect_process 'T5.23: without a nonce, each action takes the time, above the last nonce used' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+true	true	true
+STDOUT
+STDERR
+
+write_hl_program '' 'print(send("hyperliquid.call", { buy, nonce = 1700000000000 }))'
+cat > rpc.jsonl <<'RPC'
+{"message":{"method":"post","id":"*","request":"*"},"replies":[{"channel":"pong"},{"channel":"post","data":{"id":0,"response":{"type":"action","payload":{"status":"err","response":"stale"}}}},{"channel":"post","data":{"id":"$1","response":{"type":"action","payload":{"status":"ok","response":{"type":"order"}}}}}]}
+RPC
+expect_process 'T5.24: other channels and replies to other posts are skipped' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+{"type":"order"}
+STDOUT
+STDERR
+
+cat > rpc.jsonl <<RPC
+{"message":{"method":"post","id":"*","request":"*"},"replies":[{"channel":"post","data":{"id":"\$1","response":{"type":"action","payload":{"status":"err","response":"User or API Wallet $HL_ADDRESS does not exist."}}}}]}
+RPC
+expect_process 'T5.25: an action the server refuses stops the program with its reason' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<STDOUT 3<<STDERR
+STDOUT
+(c) error: hyperliquid.call: User or API Wallet $HL_ADDRESS does not exist.
+STDERR
+
+cat > rpc.jsonl <<'RPC'
+{"message":{"method":"post","id":"*","request":"*"},"replies":[{"channel":"error","data":"Error parsing JSON into valid websocket request"}]}
+RPC
+expect_process 'T5.26: a request the server cannot read stops the program with its reason' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: hyperliquid.call: Error parsing JSON into valid websocket request
+STDERR
+
+cat > rpc.jsonl <<'RPC'
+{"message":{"method":"post","id":"*","request":"*"},"close":true}
+RPC
+expect_process 'T5.27: a post left without a reply names its nonce, to resend safely' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: hyperliquid.call: no reply to nonce 1700000000000; resend with this nonce so that it is taken at most once
+STDERR
+
+write_hl_program skip 'send("hyperliquid.call", { buy })'
+expect_process 'T5.28: hyperliquid.call without a wallet is refused before sending' 1 \
+    ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: hyperliquid.call requires an active wallet
+STDERR
+
+write_hl_program '' 'send("hyperliquid.call", { buy })'
+expect_process 'T5.29: hyperliquid.call without a WebSocket URL is refused' 1 \
+    "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: hyperliquid.call requires a WebSocket URL
+STDERR
+
+# Requests the kernel cannot read stop the program when the Op is sent.
+for invalid in \
+    'vault:{ buy, { vault = "0x12" } }:target.vault must be a 0x address' \
+    'expiry:{ buy, { expires_after = -1 } }:target.expires_after must be a positive Lua integer' \
+    'target type:{ buy, "vault" }:target must be a table or nil' \
+    'user-signed target:{ usdSend("0x0000000000000000000000000000000000000001", 1), { expires_after = 1 } }:a user-signed action takes no target' \
+    'small nonce:{ buy, nonce = 1700000000 }:nonce must be a time in milliseconds' \
+    'not a call:{ "order" }:expected a Call table'
+do
+    rest=${invalid#*:}
+    write_hl_program '' "send(\"hyperliquid.call\", ${rest%%:*})"
+    expect_process "T5.30: an unreadable request is rejected before sending (${invalid%%:*})" 1 \
+        ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<STDOUT 3<<STDERR
+STDOUT
+(c) error: ${rest#*:}
+STDERR
+done

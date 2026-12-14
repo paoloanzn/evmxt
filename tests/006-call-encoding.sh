@@ -1,7 +1,8 @@
 # Call encoding: a compiled Call holds a fixed prefix and its argument types,
 # and the kernel writes each call's values after the prefix in the chain's
 # format. The bytes are observable in the requests that carry them: eth_call
-# data for ABI, the instruction data inside a sendTransaction for Borsh. A
+# data for ABI, the instruction data inside a sendTransaction for Borsh, and
+# for MessagePack the signature over its hash, with the action as JSON. A
 # value its type cannot hold stops the program before any request, naming
 # the argument.
 #
@@ -189,3 +190,98 @@ expect_process 'T6.8: an argument error names the instruction it belongs to' 1 \
 STDOUT
 (c) error: instruction #2: argument #1: expected boolean
 STDERR
+
+# MessagePack ----------------------------------------------------------------
+# A Hyperliquid action is a map of "type", then each field present, in the
+# compiled order. The server hashes its own MessagePack of what it reads, so
+# only the exact bytes give the expected signature. Expected signatures come
+# from the Hyperliquid Python SDK's sign_l1_action, with key 32 bytes of 0x11
+# and nonce 1700000000000, over the canonical action shown in each exchange.
+HL_KEY=0x1111111111111111111111111111111111111111111111111111111111111111
+
+# Lua that compiles an action of type $1 with the fields $2 (Lua strings),
+# then sends one call of it with the Lua values $3.
+write_action_program() {
+    cat > program.lua <<LUA
+local Call = require("lua-lib.hyperliquid.call").Call
+local Op = require("lua-lib.ops").Op
+local action = Call.compile("$1", { $2 })
+return {
+    main = function()
+        coroutine.yield(Op.new("hyperliquid.set_wallet", "$HL_KEY"))
+        print(coroutine.yield(Op.new("hyperliquid.call", { action($3), nonce = 1700000000000 })))
+    end
+}
+LUA
+}
+
+# The exchange posting action $1 signed with $2, answered with status ok.
+action_post() {
+    # shellcheck disable=SC2016 # "$1" is the mock's capture, not a shell variable.
+    printf '{"message":{"method":"post","id":"*","request":{"type":"action","payload":{"action":%s,"nonce":1700000000000,"signature":%s}}},"replies":[{"channel":"post","data":{"id":"$1","response":{"type":"action","payload":{"status":"ok","response":{"type":"default"}}}}}]}\n' "$1" "$2"
+}
+
+ORDER_FIELDS='"orders: {a: uint, b: bool, p: decimal, s: decimal, r: bool,"
+    .. " t: {limit: {tif: string}?, trigger: {isMarket: bool, triggerPx: decimal, tpsl: string}?},"
+    .. " c: hex16?}[]", "grouping: string", "builder: {b: address, f: uint}?"'
+
+# Decimals lose leading and trailing zeros, hex becomes lowercase, a map stops
+# before a trailing optional field, and one given as false is left out.
+write_action_program order "$ORDER_FIELDS" '{
+            { 10005, false, "0.00120", 12, true, { false, { true, "029000.000", "sl" } },
+                "0x00112233445566778899AABBCCDDEEFF" },
+            { 1, true, "1.50", "0.5", false, { { "Alo" } }, false },
+        }, "normalTpsl", { "0xCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCD", 10 }'
+action_post '{"type":"order","orders":[{"a":10005,"b":false,"p":"0.0012","s":"12","r":true,"t":{"trigger":{"isMarket":true,"triggerPx":"29000","tpsl":"sl"}},"c":"0x00112233445566778899aabbccddeeff"},{"a":1,"b":true,"p":"1.5","s":"0.5","r":false,"t":{"limit":{"tif":"Alo"}}}],"grouping":"normalTpsl","builder":{"b":"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","f":10}}' \
+    '{"r":"0x3875be9e116c49907008680d9b771db456af935ebad2b87a4cea6149f1467341","s":"0x19baa259e2e38e914e1fc4419074264525a561906c5eb917913dce768362b6ea","v":28}' > rpc.jsonl
+expect_process 'T6.9: MessagePack maps nest in field order, with decimals and hex in canonical form' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+{"type":"default"}
+STDOUT
+STDERR
+
+# 3, 200, 70000 and 123456789012 take 1, 2, 5 and 9 bytes; -1500000 takes 5.
+write_action_program cancel '"cancels: {a: uint, o: uint}[]"' '{ { 3, 123456789012 }, { 200, 70000 } }'
+action_post '{"type":"cancel","cancels":[{"a":3,"o":123456789012},{"a":200,"o":70000}]}' \
+    '{"r":"0x8ce9a212fcd615be0d8d682245adac08dcc7381591eef5434de61695062b9349","s":"0x3727a16d2f4ea73957754b85f8c177ab6e0c07de68cb4e93619376494cd09594","v":27}' > rpc.jsonl
+expect_process 'T6.10: MessagePack unsigned integers take their shortest form' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+{"type":"default"}
+STDOUT
+STDERR
+
+write_action_program updateIsolatedMargin '"asset: uint", "isBuy: bool", "ntli: int"' '4, true, -1500000'
+action_post '{"type":"updateIsolatedMargin","asset":4,"isBuy":true,"ntli":-1500000}' \
+    '{"r":"0xb026f08a8fb6dffe0897ea4ba8e9e464a8f2bcc90193d03fd03310329bcb92d0","s":"0x6508067d11f26380d6a1490d65465297a85f4fa079ac36a58b1ac5268d4e6ea9","v":27}' > rpc.jsonl
+expect_process 'T6.11: MessagePack signed integers take their shortest form' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+{"type":"default"}
+STDOUT
+STDERR
+
+# Each entry is name|fields|values|message.
+for invalid in \
+    'negative uint|"a: uint"|-1|a: expected a non-negative Lua integer' \
+    'float|"a: int"|1.5|a: expected a Lua integer' \
+    'decimal exponent|"p: decimal"|"1e5"|p: expected a decimal such as "0.25"' \
+    'negative decimal|"p: decimal"|-2|p: expected a non-negative decimal' \
+    'hex length|"c: hex16"|"0x0011"|c: expected 0x and 32 hex digits' \
+    'not UTF-8|"s: string"|"\255"|s: expected UTF-8 text' \
+    'missing map field|"o: {a: uint, b: bool?, c: uint}"|{ 1 }|o: missing field c' \
+    'too many values|"o: {a: uint}"|{ 1, 2 }|o: more than 1 values' \
+    'nested path|"orders: {a: uint, t: {tif: string}}[]"|{ { 1, { "Gtc" } }, { 2, { 7 } } }|orders[2].t.tif: expected a string' \
+    'sparse array|"o: uint[]"|{ 1, nil, 3 }|o: expected a dense positional table (invalid index)'
+do
+    name=${invalid%%|*}
+    rest=${invalid#*|}
+    fields=${rest%%|*}
+    rest=${rest#*|}
+    values=${rest%%|*}
+    message=${rest#*|}
+    write_action_program test "$fields" "$values"
+    expect_process "T6.12: a value its MessagePack type cannot hold is rejected before sending ($name)" 1 \
+        ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<STDOUT 3<<STDERR
+STDOUT
+(c) error: $message
+STDERR
+done

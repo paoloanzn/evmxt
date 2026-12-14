@@ -79,9 +79,10 @@ for test_file do
         # The kernel reads config.lua and program.lua from its working directory.
         # Programs reach lua-lib through Lua's default ./?.lua search path.
         cp -R "$ROOT_DIR/lua-lib" lua-lib
-        # One mock node answers both chains' requests.
+        # One mock node answers every chain's requests.
         printf '%s\n' 'local rpc_url = os.getenv("RPC_URL")' \
-            'global_config = { evm = { rpc_url = rpc_url }, solana = { rpc_url = rpc_url } }' > config.lua
+            'global_config = { evm = { rpc_url = rpc_url }, solana = { rpc_url = rpc_url },' \
+            '    hyperliquid = { ws_url = os.getenv("WS_URL") } }' > config.lua
         cases_run=0
         # shellcheck source=/dev/null # Case files are linted on their own.
         . "$test_file"
