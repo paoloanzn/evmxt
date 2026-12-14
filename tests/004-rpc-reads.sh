@@ -1,7 +1,8 @@
 # Read operations: evm.get_chain_id, evm.get_nonce, evm.get_balance,
 # evm.eth_call, solana.get_balance, solana.get_slot and
 # solana.get_latest_blockhash each send one JSON-RPC request to RPC_URL and
-# hand the validated result to main. The mock node checks each request's
+# hand the validated result to main; hyperliquid.info posts one read to
+# WS_URL. The mock node checks each request's
 # method and params and serves the reply. A failed request, an RPC error or
 # an invalid result stops the program. Expected calldata comes from
 # eth-account's eth_abi and Solana addresses from solders, not from evmxt.
@@ -365,3 +366,94 @@ expect_process 'T4.29: a blockhash that is not 32 bytes of base58 is rejected' 1
 STDOUT
 (c) error: getLatestBlockhash returned an invalid blockhash
 STDERR
+
+# Exchange reads over WebSocket ------------------------------------------------
+# hyperliquid.info posts a Call without signed data as an info request and
+# hands main the answer's data as Lua values: objects become tables, arrays
+# lists, numbers integers when they are whole and floats otherwise, and null
+# nil. Replies have the shape the exchange's WebSocket API sends.
+
+# Lua that runs $1 with send, show (Lua values as text, keys sorted), l2Book
+# (a read of one coin's order book) and signed (a Call with signed data).
+write_info_program() {
+    cat > program.lua <<LUA
+local Call = require("lua-lib.hyperliquid.call").Call
+local signing = require("lua-lib.hyperliquid.signing")
+local Op = require("lua-lib.ops").Op
+local function send(name, data) return coroutine.yield(Op.new(name, data)) end
+local function show(value)
+    if type(value) ~= "table" then return type(value) == "string" and string.format("%q", value) or tostring(value) end
+    local keys, parts = {}, {}
+    for key in pairs(value) do keys[#keys + 1] = key end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    for _, key in ipairs(keys) do parts[#parts + 1] = tostring(key) .. "=" .. show(value[key]) end
+    return "{" .. table.concat(parts, ",") .. "}"
+end
+local l2Book = Call.compile("l2Book", { "coin: string" })
+local signed = Call.compile("noop", {}, signing.L1)
+return { main = function() $1 end }
+LUA
+}
+
+# The exchange answering the read $1 with the reply $2 to its post.
+info_post() {
+    # shellcheck disable=SC2016 # "$1" is the mock's capture, not a shell variable.
+    printf '{"message":{"method":"post","id":"*","request":{"type":"info","payload":%s}},"replies":[%s]}\n' \
+        "$1" "$(printf '%s' "$2" | sed 's/ID/"$1"/')"
+}
+
+write_info_program 'print(show(send("hyperliquid.info", { l2Book("BTC") })))'
+info_post '{"type":"l2Book","coin":"BTC"}' \
+    '{"channel":"post","data":{"id":ID,"response":{"type":"info","payload":{"type":"l2Book","data":{"coin":"BTC","time":1700000000000,"levels":[[{"px":"30000.0","sz":"1.5","n":2}],[{"px":"30001.0","sz":"0.2","n":1}]]}}}}}' > rpc.jsonl
+expect_process 'T4.30: hyperliquid.info posts a read and returns its data as Lua values' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+{coin="BTC",levels={1={1={n=2,px="30000.0",sz="1.5"}},2={1={n=1,px="30001.0",sz="0.2"}}},time=1700000000000}
+STDOUT
+STDERR
+
+write_info_program 'local data = send("hyperliquid.info", { l2Book("BTC") })
+    print(math.type(data.rate), data.rate, math.type(data.big), data.text, data.list[1], data.list[2], data.list[3])'
+info_post '{"type":"l2Book","coin":"BTC"}' \
+    '{"channel":"post","data":{"id":ID,"response":{"type":"info","payload":{"type":"l2Book","data":{"rate":0.5,"big":18446744073709551616,"text":"a\"b\u00e9\n","list":[1,null,3]}}}}}' > rpc.jsonl
+expect_process 'T4.31: JSON floats, integers beyond Lua integers, escapes and null become Lua values' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+float	0.5	float	a"bé
+	1	nil	3
+STDOUT
+STDERR
+
+write_info_program 'print(show(send("hyperliquid.info", { l2Book("BTC") })))'
+info_post '{"type":"l2Book","coin":"BTC"}' \
+    '{"channel":"pong"},{"channel":"post","data":{"id":ID,"response":{"type":"error","payload":"Invalid coin"}}}' > rpc.jsonl
+expect_process 'T4.32: a read the exchange answers with an error stops the program with its reason' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: hyperliquid.info: Invalid coin
+STDERR
+
+info_post '{"type":"l2Book","coin":"BTC"}' \
+    '{"channel":"error","data":"Error parsing JSON into valid websocket request"}' > rpc.jsonl
+expect_process 'T4.33: a read the exchange cannot parse stops the program with its reason' 1 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: hyperliquid.info: Error parsing JSON into valid websocket request
+STDERR
+
+expect_process 'T4.34: hyperliquid.info without a WebSocket URL fails without a request' 1 \
+    "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+(c) error: hyperliquid.info requires a WebSocket URL
+STDERR
+
+for invalid in \
+    'signed:{ signed() }:hyperliquid.info sends no signature, so it takes a Call without signed data' \
+    'not a call:{ "l2Book" }:expected a Call table'
+do
+    rest=${invalid#*:}
+    write_info_program "send(\"hyperliquid.info\", ${rest%%:*})"
+    expect_process "T4.35: an unreadable read is rejected before sending (${invalid%%:*})" 1 \
+        ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<STDOUT 3<<STDERR
+STDOUT
+(c) error: ${rest#*:}
+STDERR
+done

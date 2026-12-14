@@ -2,7 +2,12 @@
 //! their values from Lua, and encodes each as its action: a MessagePack map
 //! of "type" and the Call's prefix, then each field present, by name, in
 //! the compiled order. `Action`, hyperliquid.call's input, adds what the
-//! Machine needs to sign and send it: the call's target and nonce.
+//! Machine needs to sign and send it: its EIP-712 typed data, its target
+//! and its nonce. `Query`, hyperliquid.info's input, is the action alone.
+//!
+//! The Machine fills two kinds of top-level field: a nonce, whose 9 bytes
+//! it overwrites, and a network field, whose mainnet or testnet text it
+//! inserts where the field's value goes.
 //!
 //! Table entries are read raw, so no Lua code runs while this works.
 //! uint and int are Lua integers, uint not negative. A decimal is a Lua
@@ -37,6 +42,30 @@ const Kind = enum(Integer) {
     array = 7,
     @"struct" = 8,
     nonce = 9,
+    network = 10,
+    _,
+};
+
+/// Where a signed member's value comes from, as compiler.lua tags it.
+const Source = enum(Integer) {
+    /// A top-level field of the action, by its position.
+    field = 1,
+    /// A constant in the member itself.
+    value = 2,
+    /// The member's mainnet or testnet text.
+    network = 3,
+    /// The hash of the action, its nonce and its target.
+    action_hash = 4,
+    _,
+};
+
+/// A signed member's EIP-712 type, as compiler.lua tags it.
+const Eip712 = enum(Integer) {
+    string = 1,
+    bytes32 = 2,
+    address = 3,
+    uint = 4,
+    bool = 5,
     _,
 };
 
@@ -48,17 +77,52 @@ pub const max_depth = 64;
 /// always writes one in 9 bytes and a placeholder of that size fits it.
 pub const min_nonce: u64 = 1 << 32;
 
+/// An action as MessagePack, with the fields the Machine fills.
+pub const Encoded = struct {
+    /// The action, without its network fields' values.
+    msgpack: []u8,
+    /// Where each nonce field's 9 bytes are in `msgpack`.
+    nonces: []const usize,
+    /// Where each network field's value goes in `msgpack`, in order.
+    networks: []const NetworkField,
+};
+
+pub const NetworkField = struct {
+    at: usize,
+    /// Its text on mainnet and on testnet.
+    text: [2][]const u8,
+};
+
+/// EIP-712 typed data: the domain's struct and the message's.
+/// https://eips.ethereum.org/EIPS/eip-712
+pub const Signature = struct {
+    domain: Struct,
+    message: Struct,
+};
+
+/// A struct's type hash and its members' encoded words, in order.
+pub const Struct = struct {
+    type_hash: [32]u8,
+    words: []const Word,
+};
+
+/// A member's 32-byte word, or what the Machine fills it with.
+pub const Word = union(enum) {
+    value: [32]u8,
+    /// The word on mainnet and on testnet.
+    network: [2][32]u8,
+    /// The action's nonce, as a uint.
+    nonce,
+    /// The hash of the action, its nonce and its target, as bytes32.
+    action_hash,
+};
+
 /// hyperliquid.call's input: { call, target, nonce = <ms> }. A target, which
 /// may be nil, is { vault = <address>, expires_after = <ms> }, both
-/// optional.
+/// optional, and is signed only through action_hash.
 pub const Action = struct {
-    /// The action. A user-signed one's map header counts two entries more,
-    /// hyperliquidChain and signatureChainId, which the Machine appends.
-    msgpack: []u8,
-    /// Where each nonce field's value is, as 9 bytes to fill.
-    nonces: []const Nonce,
-    /// Null for an L1 action, which is signed by its hash.
-    user_signed: ?UserSigned,
+    encoded: Encoded,
+    signature: Signature,
     vault: ?[20]u8,
     expires_after: ?u64,
     nonce: ?u64,
@@ -69,19 +133,14 @@ pub const Action = struct {
     }
 };
 
-pub const Nonce = struct {
-    /// The offset of its 9 bytes in `msgpack`.
-    at: usize,
-    /// Its EIP-712 word in a user-signed action.
-    word: ?usize,
-};
+/// hyperliquid.info's input: { call }, a Call without signed data or nonce.
+pub const Query = struct {
+    encoded: Encoded,
 
-/// What signs a user-signed action besides hyperliquidChain: its EIP-712
-/// type hash and one encoded word per field, in order. Nonce fields' words
-/// are zero until the Machine fills them.
-pub const UserSigned = struct {
-    type_hash: [32]u8,
-    words: [][32]u8,
+    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *ErrorMessage) Error!Query {
+        var r: Reader = .{ .vm = co, .scratch = s, .message = message, .out = undefined };
+        return r.query(co.absIndex(data));
+    }
 };
 
 /// A field's value, before it is written.
@@ -123,11 +182,16 @@ const Reader = struct {
         if (!vm.isTable(data)) return r.fail("hyperliquid.call requires {{ call, target }}", .{});
 
         _ = vm.rawGetIndex(data, 1);
-        var result = try r.call(vm.getTop());
+        const read = try r.call(vm.getTop());
         vm.pop(1);
+        var result: Action = .{
+            .encoded = read.encoded,
+            .signature = read.signature orelse return r.fail("hyperliquid.call requires a Call with signed data", .{}),
+            .vault = null,
+            .expires_after = null,
+            .nonce = null,
+        };
 
-        result.vault = null;
-        result.expires_after = null;
         switch (vm.rawGetIndex(data, 2)) {
             .nil => {},
             .table => {
@@ -145,16 +209,32 @@ const Reader = struct {
             else => return r.fail("target must be a table or nil", .{}),
         }
         vm.pop(1);
-        if (result.user_signed != null and (result.vault != null or result.expires_after != null))
-            return r.fail("a user-signed action takes no target", .{});
+        if (result.vault != null or result.expires_after != null) {
+            const signed = for (result.signature.message.words) |signed_word| {
+                if (signed_word == .action_hash) break true;
+            } else false;
+            if (!signed) return r.fail("a target is signed only through action_hash, which this Call's signed data lacks", .{});
+        }
 
-        result.nonce = null;
         if (vm.rawGetField(data, "nonce") != .nil) {
             const nonce = r.positive(-1) orelse 0;
             if (nonce < min_nonce) return r.fail("nonce must be a time in milliseconds", .{});
             result.nonce = nonce;
         }
         return result;
+    }
+
+    fn query(r: *Reader, data: c_int) Error!Query {
+        const vm = r.vm;
+        const top = vm.getTop();
+        defer vm.setTop(top);
+        if (!vm.checkStack(8)) return r.fail("cannot grow Lua stack", .{});
+        if (!vm.isTable(data)) return r.fail("hyperliquid.info requires {{ call }}", .{});
+        _ = vm.rawGetIndex(data, 1);
+        const read = try r.call(vm.getTop());
+        if (read.signature != null) return r.fail("hyperliquid.info sends no signature, so it takes a Call without signed data", .{});
+        if (read.encoded.nonces.len != 0) return r.fail("hyperliquid.info takes a Call without a nonce", .{});
+        return .{ .encoded = read.encoded };
     }
 
     /// The Lua integer at `at` if it is above 0.
@@ -165,7 +245,7 @@ const Reader = struct {
         return @intCast(n);
     }
 
-    fn call(r: *Reader, call_index: c_int) Error!Action {
+    fn call(r: *Reader, call_index: c_int) Error!struct { encoded: Encoded, signature: ?Signature } {
         const vm = r.vm;
         const top = vm.getTop();
         defer vm.setTop(top);
@@ -177,26 +257,16 @@ const Reader = struct {
         _ = vm.rawGetField(call_index, "values");
         const values = vm.getTop();
         if (!vm.isTable(values)) return r.fail("Call.values must be a table", .{});
-        // Values hold nil for nonce and absent fields, so params give the count.
+        // Values hold nil for filled and absent fields, so params give the count.
         const count = try r.denseCount(params);
 
-        var user_signed: ?UserSigned = null;
-        switch (vm.rawGetField(call_index, "eip712")) {
-            .nil => {},
-            .string => user_signed = .{
-                .type_hash = crypto.keccak256(vm.stringAt(-1).?),
-                .words = try r.scratch.alloc([32]u8, count),
-            },
-            else => return r.fail("Call.eip712 must be a string", .{}),
-        }
-
-        var nonces: std.ArrayList(Nonce) = .empty;
+        var nonces: std.ArrayList(usize) = .empty;
+        var networks: std.ArrayList(NetworkField) = .empty;
         var data: std.Io.Writer.Allocating = .init(r.scratch.allocator());
         r.out = &data.writer;
         var present: usize = 0;
         for (1..count + 1) |i| present += @intFromBool(try r.isPresent(params, values, i));
-        const extra: usize = if (user_signed != null) 2 else 0;
-        try r.write(msgpack.mapHeader(r.out, 1 + present + extra));
+        try r.write(msgpack.mapHeader(r.out, 1 + present));
         try r.write(msgpack.string(r.out, "type"));
         try r.write(msgpack.string(r.out, prefix));
 
@@ -207,40 +277,153 @@ const Reader = struct {
             _ = vm.rawGetIndex(values, @intCast(i));
             if (try r.isPresent(params, values, i)) {
                 try r.key(field);
-                const kind = try r.kindOf(field);
-                if (kind == .nonce) {
-                    nonces.append(r.scratch.allocator(), .{
+                _ = vm.rawGetField(field, "type");
+                const descriptor = vm.getTop();
+                switch (try r.kindOf(field)) {
+                    .nonce => {
+                        nonces.append(r.scratch.allocator(), data.writer.end) catch return error.ScratchFull;
+                        try r.write(msgpack.uint64(r.out, 0));
+                    },
+                    .network => networks.append(r.scratch.allocator(), .{
                         .at = data.writer.end,
-                        .word = if (user_signed != null) i - 1 else null,
-                    }) catch return error.ScratchFull;
-                    try r.write(msgpack.uint64(r.out, 0));
-                    if (user_signed) |signed| signed.words[i - 1] = @splat(0);
-                } else if (user_signed) |signed| {
-                    _ = vm.rawGetField(field, "type");
-                    const field_value = try r.scalar(vm.getTop(), field + 1);
-                    signed.words[i - 1] = try r.word(field_value);
-                    try r.writeScalar(field_value);
-                } else {
-                    _ = vm.rawGetField(field, "type");
-                    try r.value(vm.getTop(), field + 1, 1);
+                        .text = .{ try r.stringField(descriptor, "mainnet", true), try r.stringField(descriptor, "testnet", true) },
+                    }) catch return error.ScratchFull,
+                    else => try r.value(descriptor, field + 1, 1),
                 }
             }
             vm.setTop(field - 1);
         }
         r.path_len = 0;
-        return .{
+        const encoded: Encoded = .{
             .msgpack = data.toOwnedSlice() catch return error.ScratchFull,
             .nonces = nonces.items,
-            .user_signed = user_signed,
-            .vault = undefined,
-            .expires_after = undefined,
-            .nonce = undefined,
+            .networks = networks.items,
         };
+
+        var signature: ?Signature = null;
+        switch (vm.rawGetField(call_index, "signature")) {
+            .nil => {},
+            .table => {
+                const signed = vm.getTop();
+                if (vm.rawGetField(signed, "domain") != .table) return r.fail("Call.signature.domain must be a table", .{});
+                try r.pushPath("signature.domain", .{});
+                const domain = try r.typedStruct(vm.getTop(), params, values);
+                r.path_len = 0;
+                try r.pushPath("signature", .{});
+                signature = .{ .domain = domain, .message = try r.typedStruct(signed, params, values) };
+                r.path_len = 0;
+            },
+            else => return r.fail("Call.signature must be a table", .{}),
+        }
+        return .{ .encoded = encoded, .signature = signature };
+    }
+
+    /// Read an EIP-712 struct, { type = "Name(...)", members = { ... } },
+    /// whose field members take their values from the Call's.
+    fn typedStruct(r: *Reader, table: c_int, params: c_int, values: c_int) Error!Struct {
+        const vm = r.vm;
+        const top = vm.getTop();
+        const path_len = r.path_len;
+        defer {
+            vm.setTop(top);
+            r.path_len = path_len;
+        }
+        _ = vm.rawGetField(table, "type");
+        const type_text = vm.stringAt(-1) orelse return r.fail("type must be an EIP-712 type string", .{});
+        _ = vm.rawGetField(table, "members");
+        const members = vm.getTop();
+        const count = try r.denseCount(members);
+        const words = try r.scratch.alloc(Word, count);
+        for (words, 1..) |*out, i| {
+            r.path_len = path_len;
+            try r.pushPath(".members[{d}]", .{i});
+            if (vm.rawGetIndex(members, @intCast(i)) != .table) return r.fail("expected a member table", .{});
+            out.* = try r.member(vm.getTop(), params, values);
+            vm.pop(1);
+        }
+        return .{ .type_hash = crypto.keccak256(type_text), .words = words };
+    }
+
+    fn member(r: *Reader, at: c_int, params: c_int, values: c_int) Error!Word {
+        const vm = r.vm;
+        const top = vm.getTop();
+        defer vm.setTop(top);
+        const source: Source = @fromBackingInt(r.integerField(at, "kind") orelse return r.fail("invalid member kind", .{}));
+        const eip712: Eip712 = @fromBackingInt(r.integerField(at, "eip712") orelse return r.fail("invalid EIP-712 type", .{}));
+        switch (source) {
+            .field => {
+                const i = r.integerField(at, "field") orelse 0;
+                if (i < 1 or vm.rawGetIndex(params, i) != .table) return r.fail("names no field", .{});
+                const field = vm.getTop();
+                _ = vm.rawGetField(field, "type");
+                const descriptor = vm.getTop();
+                switch (try r.kindOf(field)) {
+                    .nonce => {
+                        if (eip712 != .uint) return r.fail("a nonce is an EIP-712 uint", .{});
+                        return .nonce;
+                    },
+                    .network => return r.networkWord(descriptor, eip712),
+                    else => {
+                        _ = vm.rawGetIndex(values, i);
+                        return r.word(try r.scalar(descriptor, -1), eip712);
+                    },
+                }
+            },
+            .value => {
+                _ = vm.rawGetField(at, "value");
+                const constant: Scalar = switch (eip712) {
+                    .string => .{ .text = vm.stringAt(-1) orelse return r.fail("expected a string", .{}) },
+                    .uint => .{ .uint = if (vm.isInteger(-1) and vm.toInteger(-1).? >= 0)
+                        @intCast(vm.toInteger(-1).?)
+                    else
+                        return r.fail("expected a non-negative Lua integer", .{}) },
+                    .bool => .{ .bool = if (vm.isBoolean(-1)) vm.toBoolean(-1) else return r.fail("expected a boolean", .{}) },
+                    .address, .bytes32 => bytes: {
+                        const text = vm.stringAt(-1) orelse "";
+                        const bytes = try r.scratch.alloc(u8, if (eip712 == .address) 20 else 32);
+                        if (text.len != 2 + 2 * bytes.len or hex.decode(text, bytes) == null)
+                            return r.fail("expected 0x and {d} hex digits", .{2 * bytes.len});
+                        break :bytes .{ .hex = .{ .text = text, .bytes = bytes } };
+                    },
+                    _ => return r.fail("invalid EIP-712 type", .{}),
+                };
+                return r.word(constant, eip712);
+            },
+            .network => return r.networkWord(at, eip712),
+            .action_hash => {
+                if (eip712 != .bytes32) return r.fail("action_hash is an EIP-712 bytes32", .{});
+                return .action_hash;
+            },
+            _ => return r.fail("invalid member kind", .{}),
+        }
+    }
+
+    /// The words of a table's mainnet and testnet texts, which are strings.
+    fn networkWord(r: *Reader, at: c_int, eip712: Eip712) Error!Word {
+        if (eip712 != .string) return r.fail("a network text is an EIP-712 string", .{});
+        return .{ .network = .{
+            crypto.keccak256(try r.stringField(at, "mainnet", false)),
+            crypto.keccak256(try r.stringField(at, "testnet", false)),
+        } };
+    }
+
+    /// The UTF-8 string at `name` of the table at `at`, copied to scratch
+    /// when the op thread reads it after the Lua value may be gone.
+    fn stringField(r: *Reader, at: c_int, comptime name: [:0]const u8, copy: bool) Error![]const u8 {
+        const vm = r.vm;
+        _ = vm.rawGetField(at, name);
+        defer vm.pop(1);
+        const string = vm.stringAt(-1) orelse return r.fail(name ++ " must be a string", .{});
+        if (!std.unicode.utf8ValidateSlice(string)) return r.fail(name ++ " must be UTF-8 text", .{});
+        if (!copy) return string;
+        const owned = try r.scratch.alloc(u8, string.len);
+        @memcpy(owned, string);
+        return owned;
     }
 
     /// Whether field `i` of `fields` is written for `values`: present unless
-    /// it is optional and nil or false. A nonce is always present; another
-    /// required field that is nil fails.
+    /// it is optional and nil or false. A field the Machine fills is always
+    /// present; another required field that is nil fails.
     fn isPresent(r: *Reader, fields: c_int, values: c_int, i: usize) Error!bool {
         const vm = r.vm;
         const top = vm.getTop();
@@ -248,7 +431,10 @@ const Reader = struct {
         if (vm.rawGetIndex(fields, @intCast(i)) != .table) return r.fail("invalid field descriptor", .{});
         const field = vm.getTop();
         if (vm.rawGetField(field, "type") != .table) return r.fail("invalid field descriptor", .{});
-        if (try r.kindOf(field) == .nonce) return true;
+        switch (try r.kindOf(field)) {
+            .nonce, .network => return true,
+            else => {},
+        }
         const optional = vm.rawGetField(field, "optional") == .boolean and vm.toBoolean(-1);
         const value_type = vm.rawGetIndex(values, @intCast(i));
         if (value_type != .nil and !(optional and value_type == .boolean and !vm.toBoolean(-1))) return true;
@@ -321,7 +507,10 @@ const Reader = struct {
                     _ = vm.rawGetIndex(fields, @intCast(i));
                     const field = vm.getTop();
                     try r.key(field);
-                    if (try r.kindOf(field) == .nonce) return r.fail("nonce must be a top-level field", .{});
+                    switch (try r.kindOf(field)) {
+                        .nonce, .network => return r.fail("nonce and network must be top-level fields", .{}),
+                        else => {},
+                    }
                     _ = vm.rawGetField(field, "type");
                     _ = vm.rawGetIndex(at, @intCast(i));
                     try r.value(-2, -1, depth + 1);
@@ -350,23 +539,23 @@ const Reader = struct {
                 return .{ .bool = vm.toBoolean(at) };
             },
             .string => {
-                const text = vm.stringAt(at) orelse return r.fail("expected a string", .{});
-                if (!std.unicode.utf8ValidateSlice(text)) return r.fail("expected UTF-8 text", .{});
-                return .{ .text = text };
+                const string = vm.stringAt(at) orelse return r.fail("expected a string", .{});
+                if (!std.unicode.utf8ValidateSlice(string)) return r.fail("expected UTF-8 text", .{});
+                return .{ .text = string };
             },
             .decimal => return .{ .text = try r.decimal(at) },
             .hex => {
                 const bytes = r.integerField(descriptor, "bytes") orelse 0;
                 if (bytes < 1 or bytes > 32) return r.fail("invalid hex descriptor width", .{});
                 const n: usize = @intCast(bytes);
-                const text = vm.stringAt(at) orelse "";
+                const string = vm.stringAt(at) orelse "";
                 const decoded = try r.scratch.alloc(u8, n);
-                const valid = text.len == 2 + 2 * n and text[0] == '0' and text[1] == 'x' and
-                    hex.decode(text, decoded) != null;
+                const valid = string.len == 2 + 2 * n and string[0] == '0' and string[1] == 'x' and
+                    hex.decode(string, decoded) != null;
                 if (!valid) return r.fail("expected 0x and {d} hex digits", .{2 * n});
                 return .{ .hex = .{ .text = try hex.encodeAlloc(r.scratch, decoded), .bytes = decoded } };
             },
-            .array, .@"struct", .nonce => return r.fail("expected a scalar descriptor", .{}),
+            .array, .@"struct", .nonce, .network => return r.fail("expected a scalar descriptor", .{}),
             _ => return r.fail("unknown Hyperliquid kind: {d}", .{@backingInt(kind)}),
         }
     }
@@ -380,11 +569,11 @@ const Reader = struct {
             return std.fmt.allocPrint(r.scratch.allocator(), "{d}", .{n}) catch error.ScratchFull;
         }
         if (vm.typeOf(at) != .string) return r.fail("expected a decimal string or a Lua integer", .{});
-        const text = vm.stringAt(at).?;
-        const point = std.mem.indexOfScalar(u8, text, '.') orelse text.len;
-        var whole = text[0..point];
-        var fraction: []const u8 = if (point < text.len) text[point + 1 ..] else "";
-        const digits = for (text, 0..) |char, i| {
+        const string = vm.stringAt(at).?;
+        const point = std.mem.indexOfScalar(u8, string, '.') orelse string.len;
+        var whole = string[0..point];
+        var fraction: []const u8 = if (point < string.len) string[point + 1 ..] else "";
+        const digits = for (string, 0..) |char, i| {
             if (!std.ascii.isDigit(char) and i != point) break false;
         } else whole.len + fraction.len > 0;
         if (!digits) return r.fail("expected a decimal such as \"0.25\"", .{});
@@ -401,27 +590,39 @@ const Reader = struct {
             .uint => |n| try r.write(msgpack.uint(r.out, n)),
             .int => |n| try r.write(msgpack.int(r.out, n)),
             .bool => |b| try r.write(msgpack.boolean(r.out, b)),
-            .text => |text| try r.write(msgpack.string(r.out, text)),
+            .text => |string| try r.write(msgpack.string(r.out, string)),
             .hex => |h| try r.write(msgpack.string(r.out, h.text)),
         }
     }
 
-    /// A user-signed field's EIP-712 word: strings by hash, uint64 and bool
-    /// as numbers, an address left-padded and bytes32 as it is.
-    fn word(r: *Reader, scalar_value: Scalar) Error![32]u8 {
+    /// A value's EIP-712 word as `eip712`: a string by its hash, a uint and
+    /// a bool as numbers, an address left-padded and bytes32 as it is.
+    fn word(r: *Reader, scalar_value: Scalar, eip712: Eip712) Error!Word {
         var out: [32]u8 = @splat(0);
-        switch (scalar_value) {
-            .uint => |n| std.mem.writeInt(u64, out[24..32], n, .big),
-            .bool => |b| out[31] = @intFromBool(b),
-            .text => |text| out = crypto.keccak256(text),
-            .hex => |h| switch (h.bytes.len) {
-                20 => @memcpy(out[12..], h.bytes),
-                32 => @memcpy(&out, h.bytes),
-                else => return r.fail("EIP-712 has no type for hex{d}", .{h.bytes.len}),
+        switch (eip712) {
+            .string => switch (scalar_value) {
+                .text => |string| out = crypto.keccak256(string),
+                else => return r.fail("does not fit EIP-712 string", .{}),
             },
-            .int => return r.fail("EIP-712 has no type for int", .{}),
+            .uint => switch (scalar_value) {
+                .uint => |n| std.mem.writeInt(u64, out[24..32], n, .big),
+                else => return r.fail("does not fit EIP-712 uint", .{}),
+            },
+            .bool => switch (scalar_value) {
+                .bool => |b| out[31] = @intFromBool(b),
+                else => return r.fail("does not fit EIP-712 bool", .{}),
+            },
+            .address => switch (scalar_value) {
+                .hex => |h| if (h.bytes.len == 20) @memcpy(out[12..], h.bytes) else return r.fail("does not fit EIP-712 address", .{}),
+                else => return r.fail("does not fit EIP-712 address", .{}),
+            },
+            .bytes32 => switch (scalar_value) {
+                .hex => |h| if (h.bytes.len == 32) @memcpy(&out, h.bytes) else return r.fail("does not fit EIP-712 bytes32", .{}),
+                else => return r.fail("does not fit EIP-712 bytes32", .{}),
+            },
+            _ => return r.fail("invalid EIP-712 type", .{}),
         }
-        return out;
+        return .{ .value = out };
     }
 
     /// Turn a MessagePack write's failure into the operation's.
@@ -465,23 +666,33 @@ const Reader = struct {
 
 const testing = std.testing;
 
-/// Run `code`, which returns hyperliquid.call's data, and read it.
-fn testRead(vm: Lua, code: [:0]const u8, s: Scratch, message: *ErrorMessage) (Error || error{TestUnexpectedResult})!Action {
+/// Run `code`, which returns an operation's data, and read it as T.
+fn testRead(comptime T: type, vm: Lua, code: [:0]const u8, s: Scratch, message: *ErrorMessage) (Error || error{TestUnexpectedResult})!T {
     try testing.expect(vm.loadString(code) and vm.pcall(0, 1));
     defer vm.pop(1);
     const top = vm.getTop();
     defer testing.expectEqual(top, vm.getTop()) catch @panic("stack changed");
-    return Action.fromLua(vm, 0, -1, s, message);
+    return T.fromLua(vm, 0, -1, s, message);
 }
 
+/// Signed data as lua-lib/hyperliquid/signing.lua's L1 compiles.
+const l1_signature =
+    \\{ domain = { type = "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)",
+    \\    members = { { kind = 2, eip712 = 1, value = "Exchange" }, { kind = 2, eip712 = 1, value = "1" },
+    \\      { kind = 2, eip712 = 4, value = 1337 },
+    \\      { kind = 2, eip712 = 3, value = "0x0000000000000000000000000000000000000000" } } },
+    \\  type = "Agent(string source,bytes32 connectionId)",
+    \\  members = { { kind = 3, eip712 = 1, mainnet = "a", testnet = "b" }, { kind = 4, eip712 = 2 } } }
+;
+
 // The bytes are the Python SDK's msgpack.packb of the same action.
-test "Action: an order as MessagePack, in field order" {
+test "Action: an order as MessagePack, in field order, with its typed data" {
     const vm = Lua.init(&testing.allocator) orelse return error.OutOfMemory;
     defer vm.close();
     var buffer: [8192]u8 = undefined;
     var owner: std.heap.FixedBufferAllocator = .init(&buffer);
     var message: ErrorMessage = .{};
-    const action = try testRead(vm,
+    const action = try testRead(Action, vm,
         \\local uint, bool, decimal, string = { kind = 1 }, { kind = 3 }, { kind = 5 }, { kind = 4 }
         \\local function field(name, type, optional) return { name = name, type = type, optional = optional } end
         \\local limit = { kind = 8, fields = { field("tif", string) } }
@@ -492,48 +703,84 @@ test "Action: an order as MessagePack, in field order" {
         \\return { { prefix = "order", params = {
         \\  field("orders", { kind = 7, element = order }), field("grouping", string),
         \\  field("builder", { kind = 8, fields = { field("b", { kind = 6, bytes = 20 }) } }, true),
-        \\}, values = { { { 0, true, "30000.0", "0.10", false, { { "Gtc" } } } }, "na" } },
+        \\}, values = { { { 0, true, "30000.0", "0.10", false, { { "Gtc" } } } }, "na" },
+        \\signature =
+    ++ l1_signature ++
+        \\ },
         \\{ vault = "0xABABABABABABABABABABABABABABABABABABABAB" }, nonce = 1700000000000 }
     , .init(&owner), &message);
     const expected = "\x83\xa4type\xa5order\xa6orders\x91\x86\xa1a\x00\xa1b\xc3\xa1p\xa530000\xa1s\xa30.1" ++
         "\xa1r\xc2\xa1t\x81\xa5limit\x81\xa3tif\xa3Gtc\xa8grouping\xa2na";
-    try testing.expectEqualSlices(u8, expected, action.msgpack);
-    try testing.expectEqual(0, action.nonces.len);
-    try testing.expectEqual(null, action.user_signed);
+    try testing.expectEqualSlices(u8, expected, action.encoded.msgpack);
+    try testing.expectEqual(0, action.encoded.nonces.len);
+    try testing.expectEqual(0, action.encoded.networks.len);
     try testing.expectEqual(@as([20]u8, @splat(0xab)), action.vault.?);
     try testing.expectEqual(null, action.expires_after);
     try testing.expectEqual(1700000000000, action.nonce.?);
+
+    const domain = action.signature.domain;
+    try testing.expectEqual(crypto.keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"), domain.type_hash);
+    try testing.expectEqual(4, domain.words.len);
+    try testing.expectEqual(crypto.keccak256("Exchange"), domain.words[0].value);
+    try testing.expectEqual(1337, std.mem.readInt(u256, &domain.words[2].value, .big));
+    try testing.expectEqual(@as([32]u8, @splat(0)), domain.words[3].value);
+    const agent = action.signature.message;
+    try testing.expectEqual(crypto.keccak256("Agent(string source,bytes32 connectionId)"), agent.type_hash);
+    try testing.expectEqual([2][32]u8{ crypto.keccak256("a"), crypto.keccak256("b") }, agent.words[0].network);
+    try testing.expectEqual(Word.action_hash, agent.words[1]);
 }
 
-test "Action: a user-signed action counts its added fields and keeps a word per field" {
+test "Action: network and nonce fields are left for the Machine, and sign as members" {
     const vm = Lua.init(&testing.allocator) orelse return error.OutOfMemory;
     defer vm.close();
     var buffer: [8192]u8 = undefined;
     var owner: std.heap.FixedBufferAllocator = .init(&buffer);
     var message: ErrorMessage = .{};
-    const action = try testRead(vm,
-        \\return { { prefix = "usdClassTransfer", eip712 = "T(string hyperliquidChain,string amount,bool toPerp,uint64 nonce)",
-        \\  params = { { name = "amount", type = { kind = 5 } }, { name = "toPerp", type = { kind = 3 } },
-        \\    { name = "nonce", type = { kind = 9 } } },
-        \\  values = { "2.50", true } } }
+    const action = try testRead(Action, vm,
+        \\return { { prefix = "usdSend", params = {
+        \\    { name = "hyperliquidChain", type = { kind = 10, mainnet = "Mainnet", testnet = "Testnet" } },
+        \\    { name = "signatureChainId", type = { kind = 4 }, fixed = true, constant = "0x66eee" },
+        \\    { name = "amount", type = { kind = 5 } }, { name = "time", type = { kind = 9 } } },
+        \\  values = { nil, "0x66eee", "2.50" },
+        \\  signature = { domain = { type = "EIP712Domain(uint256 chainId)",
+        \\      members = { { kind = 2, eip712 = 4, value = 421614 } } },
+        \\    type = "T(string hyperliquidChain,string amount,uint64 time)",
+        \\    members = { { kind = 1, eip712 = 1, field = 1 }, { kind = 1, eip712 = 1, field = 3 },
+        \\      { kind = 1, eip712 = 4, field = 4 } } } } }
     , .init(&owner), &message);
-    // 1 + 3 fields + hyperliquidChain and signatureChainId.
-    const expected = "\x86\xa4type\xb0usdClassTransfer\xa6amount\xa32.5\xa6toPerp\xc3\xa5nonce" ++
+    // The map counts hyperliquidChain, whose value goes at networks[0].at.
+    const before = "\x85\xa4type\xa7usdSend\xb0hyperliquidChain";
+    const expected = before ++ "\xb0signatureChainId\xa70x66eee\xa6amount\xa32.5\xa4time" ++
         "\xcf\x00\x00\x00\x00\x00\x00\x00\x00";
-    try testing.expectEqualSlices(u8, expected, action.msgpack);
-    try testing.expectEqual(1, action.nonces.len);
-    try testing.expectEqual(expected.len - 9, action.nonces[0].at);
-    try testing.expectEqual(2, action.nonces[0].word.?);
-    const signed = action.user_signed.?;
-    try testing.expectEqual(crypto.keccak256("T(string hyperliquidChain,string amount,bool toPerp,uint64 nonce)"), signed.type_hash);
-    try testing.expectEqual(crypto.keccak256("2.5"), signed.words[0]);
-    try testing.expectEqual(@as([32]u8, @splat(0)), signed.words[2]);
-    try testing.expectEqual(1, signed.words[1][31]);
+    try testing.expectEqualSlices(u8, expected, action.encoded.msgpack);
+    try testing.expectEqual(1, action.encoded.networks.len);
+    try testing.expectEqual(before.len, action.encoded.networks[0].at);
+    try testing.expectEqualStrings("Mainnet", action.encoded.networks[0].text[0]);
+    try testing.expectEqualStrings("Testnet", action.encoded.networks[0].text[1]);
+    try testing.expectEqualSlices(usize, &.{expected.len - 9}, action.encoded.nonces);
+
+    const words = action.signature.message.words;
+    try testing.expectEqual([2][32]u8{ crypto.keccak256("Mainnet"), crypto.keccak256("Testnet") }, words[0].network);
+    try testing.expectEqual(crypto.keccak256("2.5"), words[1].value);
+    try testing.expectEqual(Word.nonce, words[2]);
+    try testing.expectEqual(421614, std.mem.readInt(u256, &action.signature.domain.words[0].value, .big));
     try testing.expectEqual(null, action.nonce);
 }
 
-test "Action: errors name the field path" {
-    const cases = [_]struct { code: [:0]const u8, message: []const u8 }{
+test "Query: a read is its action alone" {
+    const vm = Lua.init(&testing.allocator) orelse return error.OutOfMemory;
+    defer vm.close();
+    var buffer: [4096]u8 = undefined;
+    var owner: std.heap.FixedBufferAllocator = .init(&buffer);
+    var message: ErrorMessage = .{};
+    const query = try testRead(Query, vm,
+        \\return { { prefix = "l2Book", params = { { name = "coin", type = { kind = 4 } } }, values = { "BTC" } } }
+    , .init(&owner), &message);
+    try testing.expectEqualSlices(u8, "\x82\xa4type\xa6l2Book\xa4coin\xa3BTC", query.encoded.msgpack);
+}
+
+test "Action and Query: errors name the field path" {
+    const cases = [_]struct { query: bool = false, code: [:0]const u8, message: []const u8 }{
         .{
             .code =
             \\return { { prefix = "x", params = { { name = "o", type = { kind = 7, element = { kind = 8, fields = {
@@ -549,16 +796,40 @@ test "Action: errors name the field path" {
         },
         .{
             .code =
-            \\return { { prefix = "x", params = { { name = "a", type = { kind = 2 } } }, values = { 1 },
-            \\  eip712 = "T(string hyperliquidChain,int a)" } }
+            \\return { { prefix = "x", params = {}, values = {} } }
             ,
-            .message = "a: EIP-712 has no type for int",
+            .message = "hyperliquid.call requires a Call with signed data",
         },
         .{
             .code =
-            \\return { { prefix = "x", params = {}, values = {} }, nonce = 5 }
+            \\return { { prefix = "x", params = { { name = "a", type = { kind = 2 } } }, values = { 1 },
+            \\  signature = { domain = { type = "D()", members = {} }, type = "T(string a)",
+            \\    members = { { kind = 1, eip712 = 1, field = 1 } } } } }
+            ,
+            .message = "signature.members[1]: does not fit EIP-712 string",
+        },
+        .{
+            .code =
+            \\return { { prefix = "x", params = {}, values = {},
+            \\  signature = { domain = { type = "D()", members = {} }, type = "T()", members = {} } },
+            \\  { expires_after = 1700000060000 } }
+            ,
+            .message = "a target is signed only through action_hash, which this Call's signed data lacks",
+        },
+        .{
+            .code =
+            \\return { { prefix = "x", params = {}, values = {},
+            \\  signature = { domain = { type = "D()", members = {} }, type = "T()", members = {} } }, nonce = 5 }
             ,
             .message = "nonce must be a time in milliseconds",
+        },
+        .{
+            .query = true,
+            .code =
+            \\return { { prefix = "x", params = {}, values = {},
+            \\  signature = { domain = { type = "D()", members = {} }, type = "T()", members = {} } } }
+            ,
+            .message = "hyperliquid.info sends no signature, so it takes a Call without signed data",
         },
     };
     for (cases) |case| {
@@ -567,7 +838,11 @@ test "Action: errors name the field path" {
         var buffer: [8192]u8 = undefined;
         var owner: std.heap.FixedBufferAllocator = .init(&buffer);
         var message: ErrorMessage = .{};
-        try testing.expectError(error.OperationFailed, testRead(vm, case.code, .init(&owner), &message));
+        if (case.query) {
+            try testing.expectError(error.OperationFailed, testRead(Query, vm, case.code, .init(&owner), &message));
+        } else {
+            try testing.expectError(error.OperationFailed, testRead(Action, vm, case.code, .init(&owner), &message));
+        }
         try testing.expectEqualStrings(case.message, message.text);
     }
 }

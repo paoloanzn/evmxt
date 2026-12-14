@@ -419,20 +419,22 @@ STDERR
 write_hl_wallet_program() {
     cat > program.lua <<LUA
 local Call = require("lua-lib.hyperliquid.call").Call
+local signing = require("lua-lib.hyperliquid.signing")
 local Op = require("lua-lib.ops").Op
 local order = Call.compile("order", {
     "orders: {a: uint, b: bool, p: decimal, s: decimal, r: bool, t: {limit: {tif: string}}}[]",
     "grouping: string",
-})
+}, signing.L1)
 return {
     main = function()
         for _, key in ipairs({ $1 }) do
             print(coroutine.yield(Op.new("hyperliquid.set_wallet", key)))
         end
-        print(coroutine.yield(Op.new("hyperliquid.call", {
+        local response = coroutine.yield(Op.new("hyperliquid.call", {
             order({ { 0, true, "30000", "0.1", false, { { "Gtc" } } } }, "na"),
             nonce = 1700000000000,
-        })))
+        }))
+        print(response.type)
     end
 }
 LUA
@@ -446,14 +448,15 @@ expect_process 'T3.21: hyperliquid.set_wallet returns true and a later key repla
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 true
 true
-{"type":"order"}
+order
 STDOUT
 STDERR
 
 cat > program.lua <<LUA
 local Call = require("lua-lib.hyperliquid.call").Call
+local signing = require("lua-lib.hyperliquid.signing")
 local Op = require("lua-lib.ops").Op
-local noop = Call.compile("noop", {})
+local noop = Call.compile("noop", {}, signing.L1)
 return {
     main = function()
         coroutine.yield(Op.new("evm.set_wallet", "$HL_KEY"))

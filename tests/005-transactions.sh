@@ -318,10 +318,10 @@ STDERR
 
 # One signed action over WebSocket ------------------------------------------
 # hyperliquid.call signs one action with the active wallet and posts it with
-# its nonce and signature; the reply's response comes back as JSON text. An L1
-# action, such as an order, is signed by the hash of its MessagePack, nonce,
-# vault and expiry; a user-signed one, such as a transfer, as EIP-712 typed
-# data of its fields. Expected signatures come from the Hyperliquid Python SDK
+# its nonce and signature; the reply's response comes back as Lua values. A
+# Call signs as the EIP-712 typed data it names: an order with signing.L1,
+# over the hash of its MessagePack, nonce, vault and expiry; a transfer over
+# its own fields. Expected signatures come from the Hyperliquid Python SDK
 # (sign_l1_action, sign_user_signed_action with USD_SEND_SIGN_TYPES), with:
 #   key    HL_KEY = 32 bytes of 0x11 (address HL_ADDRESS)
 #   order  asset 0, buy 0.1 at 30000, limit Gtc, no reduce-only, grouping na
@@ -334,21 +334,39 @@ HL_ADDRESS=0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a
 HL_ORDER='{"type":"order","orders":[{"a":0,"b":true,"p":"30000","s":"0.1","r":false,"t":{"limit":{"tif":"Gtc"}}}],"grouping":"na"}'
 
 # Lua that sets HL_KEY unless $1 is "skip", then runs the Lua in $2 with
-# send, order (the compiled order Call), buy (one call of it) and usdSend.
+# send, show (Lua values as text, keys sorted), order (the compiled order
+# Call), buy (one call of it), usdSend and unsigned (a Call without signed
+# data).
 write_hl_program() {
     cat > program.lua <<LUA
 local Call = require("lua-lib.hyperliquid.call").Call
+local signing = require("lua-lib.hyperliquid.signing")
 local Op = require("lua-lib.ops").Op
 local function send(name, data) return coroutine.yield(Op.new(name, data)) end
+local function show(value)
+    if type(value) ~= "table" then return type(value) == "string" and string.format("%q", value) or tostring(value) end
+    local keys, parts = {}, {}
+    for key in pairs(value) do keys[#keys + 1] = key end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    for _, key in ipairs(keys) do parts[#parts + 1] = tostring(key) .. "=" .. show(value[key]) end
+    return "{" .. table.concat(parts, ",") .. "}"
+end
 local order = Call.compile("order", {
     "orders: {a: uint, b: bool, p: decimal, s: decimal, r: bool,"
         .. " t: {limit: {tif: string}?, trigger: {isMarket: bool, triggerPx: decimal, tpsl: string}?},"
         .. " c: hex16?}[]",
     "grouping: string",
     "builder: {b: address, f: uint}?",
+}, signing.L1)
+local usdSend = Call.compile("usdSend", {
+    "hyperliquidChain: network(Mainnet|Testnet)",
+    "signatureChainId: string = 0x66eee",
+    "destination: string", "amount: decimal", "time: nonce",
+}, {
+    domain = signing.USER_DOMAIN,
+    type = "HyperliquidTransaction:UsdSend(string hyperliquidChain,string destination,string amount,uint64 time)",
 })
-local usdSend = Call.compile("usdSend",
-    { "destination: string", "amount: decimal", "time: nonce" }, "HyperliquidTransaction:UsdSend")
+local unsigned = Call.compile("noop", {})
 local buy = order({ { 0, true, "30000", "0.1", false, { { "Gtc" } } } }, "na", nil)
 return {
     main = function()
@@ -368,48 +386,58 @@ hl_post() {
 }
 HL_OK='{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":77}}]}}}'
 
-write_hl_program '' 'print(send("hyperliquid.call", { buy, nil, nonce = 1700000000000 }))'
+write_hl_program '' 'print(show(send("hyperliquid.call", { buy, nil, nonce = 1700000000000 })))'
 hl_post "$HL_ORDER" 1700000000000 \
     '{"r":"0x91d9635b2f88ce56ecd9f3dcccb260e082f803d92355d565dcc3490727fdff89","s":"0x4f4cb23727ac502db8d79f04119227f0977ce61c584e115c822969efad134f59","v":27}' \
     '' "$HL_OK" > rpc.jsonl
 expect_process 'T5.19: an order is signed as an L1 action and its response returned as JSON' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
-{"type":"order","data":{"statuses":[{"resting":{"oid":77}}]}}
+{data={statuses={1={resting={oid=77}}}},type="order"}
 STDOUT
 STDERR
 
-write_hl_program '' 'print(send("hyperliquid.call", { buy,
+write_hl_program '' 'print(show(send("hyperliquid.call", { buy,
             { vault = "0xABABABABABABABABABABABABABABABABABABABAB", expires_after = 1700000060000 },
-            nonce = 1700000000000 }))'
+            nonce = 1700000000000 })))'
 hl_post "$HL_ORDER" 1700000000000 \
     '{"r":"0xea7126531dbb72861c3f1538c2e485e53913e271293d2da01d483ff8bc85777e","s":"0x4f28d32fc322da85dd2ee880c1f0e56763660e990ae6409dead60aa537d4e263","v":28}' \
     ',"vaultAddress":"0xabababababababababababababababababababab","expiresAfter":1700000060000' "$HL_OK" > rpc.jsonl
 expect_process 'T5.20: a target vault and expiry are signed and sent with the action' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
-{"type":"order","data":{"statuses":[{"resting":{"oid":77}}]}}
+{data={statuses={1={resting={oid=77}}}},type="order"}
 STDOUT
 STDERR
 
-write_hl_program '' 'print(send("hyperliquid.call", { usdSend("0x0000000000000000000000000000000000000001", "1.50"), nonce = 1700000000000 }))'
-hl_post '{"type":"usdSend","destination":"0x0000000000000000000000000000000000000001","amount":"1.5","time":1700000000000,"hyperliquidChain":"Mainnet","signatureChainId":"0x66eee"}' \
+write_hl_program '' 'print(show(send("hyperliquid.call", { usdSend("0x0000000000000000000000000000000000000001", "1.50"), nonce = 1700000000000 })))'
+hl_post '{"type":"usdSend","hyperliquidChain":"Mainnet","signatureChainId":"0x66eee","destination":"0x0000000000000000000000000000000000000001","amount":"1.5","time":1700000000000}' \
     1700000000000 \
     '{"r":"0x5e71753cb2fe298123e9f799d57a998145d813ef07a8ecf1da9264ac8e5465f0","s":"0x12bfaa6e29f1938055ab3d2ffe3d7ac689ffacdb5711263bd6d3ddf2afe91aeb","v":27}' \
     '' '{"status":"ok","response":{"type":"default"}}' > rpc.jsonl
-expect_process 'T5.21: a transfer is signed as EIP-712 typed data with its nonce as its time' 0 \
+expect_process 'T5.21: a transfer is signed as EIP-712 typed data of its fields, its nonce as its time' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
-{"type":"default"}
+{type="default"}
 STDOUT
 STDERR
 
-write_hl_program '' 'print(send("hyperliquid.call", { buy, nonce = 1700000000000 }))'
-hl_post "$HL_ORDER" 1700000000000 \
-    '{"r":"0x48839c01b7eea71933a3647d3cb8cd82827a4f0f071e1b480f3a8eb54a9cbb27","s":"0x05d7be810faf9a5e7dde07bd33dd0f7e905cc58f89dec479d2aa4d620722e452","v":27}' \
-    '' "$HL_OK" > rpc.jsonl
+# On testnet, network fields take their testnet text: Agent's source is "b"
+# and usdSend's hyperliquidChain is "Testnet".
+write_hl_program '' 'print(show(send("hyperliquid.call", { buy, nonce = 1700000000000 })))
+        print(show(send("hyperliquid.call", { usdSend("0x0000000000000000000000000000000000000001", "1.50"), nonce = 1700000000000 })))'
+{
+    hl_post "$HL_ORDER" 1700000000000 \
+        '{"r":"0x48839c01b7eea71933a3647d3cb8cd82827a4f0f071e1b480f3a8eb54a9cbb27","s":"0x05d7be810faf9a5e7dde07bd33dd0f7e905cc58f89dec479d2aa4d620722e452","v":27}' \
+        '' "$HL_OK"
+    hl_post '{"type":"usdSend","hyperliquidChain":"Testnet","signatureChainId":"0x66eee","destination":"0x0000000000000000000000000000000000000001","amount":"1.5","time":1700000000000}' \
+        1700000000000 \
+        '{"r":"0xd18a1469f1f9a7573a0d5fc57348b378bee66881fb52eec86b77dc9040aa9cd2","s":"0x03f8af96bd5cc24e6de90496fb9ca6ecd4c9f8c94f866f5da8ab45bcd4063e19","v":28}' \
+        '' '{"status":"ok","response":{"type":"default"}}'
+} > rpc.jsonl
 cp config.lua default-config.lua
 printf '%s\n' 'global_config = { hyperliquid = { ws_url = os.getenv("WS_URL"), testnet = true } }' > config.lua
-expect_process 'T5.22: testnet = true signs for testnet' 0 \
+expect_process 'T5.22: testnet = true fills network fields with their testnet text' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
-{"type":"order","data":{"statuses":[{"resting":{"oid":77}}]}}
+{data={statuses={1={resting={oid=77}}}},type="order"}
+{type="default"}
 STDOUT
 STDERR
 cp default-config.lua config.lua
@@ -432,13 +460,13 @@ true	true	true
 STDOUT
 STDERR
 
-write_hl_program '' 'print(send("hyperliquid.call", { buy, nonce = 1700000000000 }))'
+write_hl_program '' 'print(show(send("hyperliquid.call", { buy, nonce = 1700000000000 })))'
 cat > rpc.jsonl <<'RPC'
 {"message":{"method":"post","id":"*","request":"*"},"replies":[{"channel":"pong"},{"channel":"post","data":{"id":0,"response":{"type":"action","payload":{"status":"err","response":"stale"}}}},{"channel":"post","data":{"id":"$1","response":{"type":"action","payload":{"status":"ok","response":{"type":"order"}}}}}]}
 RPC
 expect_process 'T5.24: other channels and replies to other posts are skipped' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
-{"type":"order"}
+{type="order"}
 STDOUT
 STDERR
 
@@ -488,7 +516,8 @@ for invalid in \
     'vault:{ buy, { vault = "0x12" } }:target.vault must be a 0x address' \
     'expiry:{ buy, { expires_after = -1 } }:target.expires_after must be a positive Lua integer' \
     'target type:{ buy, "vault" }:target must be a table or nil' \
-    'user-signed target:{ usdSend("0x0000000000000000000000000000000000000001", 1), { expires_after = 1 } }:a user-signed action takes no target' \
+    'unsigned target:{ usdSend("0x0000000000000000000000000000000000000001", 1), { expires_after = 1 } }:a target is signed only through action_hash, which this Call'"'"'s signed data lacks' \
+    'unsigned call:{ unsigned() }:hyperliquid.call requires a Call with signed data' \
     'small nonce:{ buy, nonce = 1700000000 }:nonce must be a time in milliseconds' \
     'not a call:{ "order" }:expected a Call table'
 do

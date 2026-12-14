@@ -22,4 +22,5 @@ return {
     ["hyperliquid.wallet_create"] = { "hyperliquid.wallet_create", nil, 14 },
     ["hyperliquid.set_wallet"] = { "hyperliquid.set_wallet", "string", 15 },
     ["hyperliquid.call"] = { "hyperliquid.call", "table", 16 },
+    ["hyperliquid.info"] = { "hyperliquid.info", "table", 17 },
 }

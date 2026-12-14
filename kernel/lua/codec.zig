@@ -20,7 +20,8 @@
 //! `fromLua` type without one reads a plain table.
 //!
 //! `push` hands a result to Lua: a bool, an integer within Lua's range, bytes
-//! as a string, or a struct as a table of its fields.
+//! as a string, or a struct as a table of its fields. A struct that declares
+//! `toLua(co, *const T) void` pushes itself, as `Json` does.
 //!
 //! `readConfig` reads a Machine's settings from config.lua.
 
@@ -172,6 +173,7 @@ pub fn push(co: Lua, comptime T: type, value: *const T) void {
             co.pushString(value.*);
         },
         .@"struct" => |info| {
+            if (@hasDecl(T, "toLua")) return T.toLua(co, value);
             co.createTable(0, info.field_names.len);
             inline for (info.field_names, info.field_types) |field_name, Field| {
                 push(co, Field, &@field(value.*, field_name));
@@ -181,6 +183,109 @@ pub fn push(co: Lua, comptime T: type, value: *const T) void {
         else => @compileError(@typeName(T) ++ " cannot be pushed to Lua"),
     }
 }
+
+/// JSON text, which Lua receives as values: an object becomes a table of
+/// its members, an array a list of its elements, a number an integer when
+/// it is one in Lua's range and a float otherwise, and null nil, so null
+/// leaves a hole in a list. Only `init` makes one, so pushing it cannot fail.
+pub const Json = struct {
+    text: []const u8,
+
+    /// The deepest nesting `init` accepts.
+    pub const max_depth = 64;
+
+    /// The scanner's memory, which only tracks nesting.
+    const scanner_size = 512;
+
+    /// `text` if it is one JSON value nested at most `max_depth` deep.
+    pub fn init(text: []const u8) ?Json {
+        var buffer: [scanner_size]u8 = undefined;
+        var owner: std.heap.FixedBufferAllocator = .init(&buffer);
+        var scanner: std.json.Scanner = .initCompleteInput(Scratch.init(&owner).allocator(), text);
+        while (true) {
+            const token = scanner.next() catch return null;
+            if (token == .end_of_document) return .{ .text = text };
+            if (scanner.stackHeight() > max_depth) return null;
+        }
+    }
+
+    pub fn toLua(co: Lua, json: *const Json) void {
+        var buffer: [scanner_size]u8 = undefined;
+        var owner: std.heap.FixedBufferAllocator = .init(&buffer);
+        var scanner: std.json.Scanner = .initCompleteInput(Scratch.init(&owner).allocator(), json.text);
+        // A table and a key per level, and a string's pieces.
+        co.growStack(2 * max_depth + max_pieces + 8);
+        // Per open table: the index of an array's next element, or 0 for an
+        // object awaiting a key and -1 for one awaiting the key's value.
+        var slots: [max_depth + 1]Integer = undefined;
+        var depth: usize = 0;
+        // The pieces of the string being read, on top of the stack.
+        var pieces: c_int = 0;
+        while (true) {
+            const token = scanner.next() catch unreachable;
+            switch (token) {
+                .object_begin, .array_begin => {
+                    co.createTable(0, 0);
+                    depth += 1;
+                    slots[depth] = if (token == .array_begin) 1 else 0;
+                    continue;
+                },
+                .object_end, .array_end => depth -= 1,
+                .true => co.pushBoolean(true),
+                .false => co.pushBoolean(false),
+                .null => co.pushNil(),
+                .number => |text| {
+                    if (std.fmt.parseInt(Integer, text, 10)) |n| co.pushInteger(n) else |_| {
+                        co.pushNumber(std.fmt.parseFloat(f64, text) catch unreachable);
+                    }
+                },
+                .partial_string => |piece| {
+                    pushPiece(co, piece, &pieces);
+                    continue;
+                },
+                inline .partial_string_escaped_1,
+                .partial_string_escaped_2,
+                .partial_string_escaped_3,
+                .partial_string_escaped_4,
+                => |piece| {
+                    pushPiece(co, &piece, &pieces);
+                    continue;
+                },
+                .string => |piece| {
+                    co.pushString(piece);
+                    co.concat(pieces + 1);
+                    pieces = 0;
+                },
+                .end_of_document => return,
+                .partial_number, .allocated_number, .allocated_string => unreachable,
+            }
+            // A value is on top of the stack: put it in its table.
+            if (depth == 0) continue;
+            switch (slots[depth]) {
+                0 => slots[depth] = -1,
+                -1 => {
+                    co.rawSet(-3);
+                    slots[depth] = 0;
+                },
+                else => |i| {
+                    co.rawSetIndex(-2, i);
+                    slots[depth] = i + 1;
+                },
+            }
+        }
+    }
+
+    /// The most pieces of a string kept on the stack before they are joined.
+    const max_pieces = 32;
+
+    fn pushPiece(co: Lua, piece: []const u8, pieces: *c_int) void {
+        co.pushString(piece);
+        pieces.* += 1;
+        if (pieces.* < max_pieces) return;
+        co.concat(pieces.*);
+        pieces.* = 1;
+    }
+};
 
 fn checkInteger(comptime T: type) void {
     if (std.math.minInt(T) < std.math.minInt(Integer) or std.math.maxInt(T) > std.math.maxInt(Integer))
@@ -343,4 +448,40 @@ test "shape: what Op.new accepts" {
     try testing.expectEqual(Shape.none, shape(void));
     try testing.expectEqual(Shape.string, shape(TestKey));
     try testing.expectEqualStrings("Test", shape(TestObject).object.name);
+}
+
+test "Json: pushed as Lua values" {
+    const gpa = testing.allocator;
+    const vm = Lua.init(&gpa) orelse return error.OutOfMemory;
+    defer vm.close();
+    vm.openLibs();
+    const json = Json.init(
+        \\ {"a": [1, -2, 3.5, true, null, "x"], "b": {"c\n\u00e9": "d\"e\u20ac"}, "big": 18446744073709551616,
+        \\  "e": [], "f": {}, "g": "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t"}
+    ).?;
+    push(vm, Json, &json);
+    vm.setGlobal("v");
+    try testing.expectEqual(0, vm.getTop());
+    try testing.expect(vm.loadString(
+        \\assert(v.a[1] == 1 and math.type(v.a[1]) == "integer" and v.a[2] == -2)
+        \\assert(v.a[3] == 3.5 and v.a[4] == true and v.a[5] == nil and v.a[6] == "x")
+        \\assert(v.b["c\n\u{e9}"] == "d\"e\u{20ac}")
+        \\assert(math.type(v.big) == "float" and v.big == 2^64)
+        \\assert(next(v.e) == nil and next(v.f) == nil)
+        \\assert(v.g == string.rep("\t", 40))
+    ) and vm.pcall(0, 0));
+
+    const one = Json.init("7").?;
+    push(vm, Json, &one);
+    try testing.expectEqual(7, vm.toInteger(-1).?);
+}
+
+test "Json: init takes one JSON value, nested at most max_depth deep" {
+    try testing.expectEqual(null, Json.init("{\"a\":1"));
+    try testing.expectEqual(null, Json.init("1 2"));
+    try testing.expectEqual(null, Json.init(""));
+    const deepest = @as([64]u8, @splat('[')) ++ @as([64]u8, @splat(']'));
+    try testing.expect(Json.init(&deepest) != null);
+    const deeper = @as([65]u8, @splat('[')) ++ @as([65]u8, @splat(']'));
+    try testing.expectEqual(null, Json.init(&deeper));
 }

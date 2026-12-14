@@ -200,16 +200,18 @@ STDERR
 HL_KEY=0x1111111111111111111111111111111111111111111111111111111111111111
 
 # Lua that compiles an action of type $1 with the fields $2 (Lua strings),
-# then sends one call of it with the Lua values $3.
+# signed as signing.L1, then sends one call of it with the Lua values $3 and
+# prints the response's type.
 write_action_program() {
     cat > program.lua <<LUA
 local Call = require("lua-lib.hyperliquid.call").Call
+local signing = require("lua-lib.hyperliquid.signing")
 local Op = require("lua-lib.ops").Op
-local action = Call.compile("$1", { $2 })
+local action = Call.compile("$1", { $2 }, signing.L1)
 return {
     main = function()
         coroutine.yield(Op.new("hyperliquid.set_wallet", "$HL_KEY"))
-        print(coroutine.yield(Op.new("hyperliquid.call", { action($3), nonce = 1700000000000 })))
+        print(coroutine.yield(Op.new("hyperliquid.call", { action($3), nonce = 1700000000000 })).type)
     end
 }
 LUA
@@ -236,7 +238,7 @@ action_post '{"type":"order","orders":[{"a":10005,"b":false,"p":"0.0012","s":"12
     '{"r":"0x3875be9e116c49907008680d9b771db456af935ebad2b87a4cea6149f1467341","s":"0x19baa259e2e38e914e1fc4419074264525a561906c5eb917913dce768362b6ea","v":28}' > rpc.jsonl
 expect_process 'T6.9: MessagePack maps nest in field order, with decimals and hex in canonical form' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
-{"type":"default"}
+default
 STDOUT
 STDERR
 
@@ -246,7 +248,7 @@ action_post '{"type":"cancel","cancels":[{"a":3,"o":123456789012},{"a":200,"o":7
     '{"r":"0x8ce9a212fcd615be0d8d682245adac08dcc7381591eef5434de61695062b9349","s":"0x3727a16d2f4ea73957754b85f8c177ab6e0c07de68cb4e93619376494cd09594","v":27}' > rpc.jsonl
 expect_process 'T6.10: MessagePack unsigned integers take their shortest form' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
-{"type":"default"}
+default
 STDOUT
 STDERR
 
@@ -255,7 +257,7 @@ action_post '{"type":"updateIsolatedMargin","asset":4,"isBuy":true,"ntli":-15000
     '{"r":"0xb026f08a8fb6dffe0897ea4ba8e9e464a8f2bcc90193d03fd03310329bcb92d0","s":"0x6508067d11f26380d6a1490d65465297a85f4fa079ac36a58b1ac5268d4e6ea9","v":27}' > rpc.jsonl
 expect_process 'T6.11: MessagePack signed integers take their shortest form' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
-{"type":"default"}
+default
 STDOUT
 STDERR
 
