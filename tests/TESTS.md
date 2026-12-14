@@ -145,9 +145,10 @@ the created address.
 
 ## The mock node
 
-`mock-rpc.rb` stands in for a JSON-RPC node. It listens on `127.0.0.1` on a
-free port, runs the command with `RPC_URL` pointing at itself, and exits with
-the command's exit status. The default `config.lua` gives every chain
+`mock-rpc.rb` stands in for a node: JSON-RPC over HTTP and JSON messages over
+WebSocket, on one port. It listens on `127.0.0.1` on a free port, runs the
+command with `RPC_URL` (`http://`) and `WS_URL` (`ws://`) pointing at itself,
+and exits with the command's exit status. The default `config.lua` gives every chain
 `RPC_URL`, so one mock answers both EVM and Solana requests, in the order the
 case lists them.
 
@@ -192,6 +193,27 @@ mock-rpc: request 1 differs:
 
 An empty EXCHANGES file therefore asserts that the kernel sends no request at
 all. Cases that should not touch the network use `no-rpc.jsonl` for this.
+
+### WebSocket messages
+
+An exchange with `message` in place of `method` and `params` is one text
+message the command must send over a WebSocket connection. The command may
+open connections at any time; opening one is not an exchange.
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `message` | any JSON | required | Must equal the message, parsed as JSON (or as text when it is not JSON). `"*"` matches any value. |
+| `replies` | array | `[]` | Messages sent back in order. Each is a JSON value, or `{"text": "..."}` for raw text. A string that is exactly `"$N"` becomes the value the Nth `"*"` matched, of any type; `$N` inside a longer string becomes its text. |
+| `ping` | boolean | `false` | Send a ping before the replies; the command must answer it. |
+| `frames` | integer | `1` | Split each reply into this many frames. |
+| `close` | boolean | `false` | Close the connection after the replies. |
+
+```json
+{"message":{"method":"post","id":"*","request":{"type":"info","payload":{"type":"meta"}}},"replies":[{"channel":"post","data":{"id":"$1"}}]}
+```
+
+A message that differs from the next exchange closes the connection, and the
+mock exits 98 as above.
 
 ## Writing a case
 
