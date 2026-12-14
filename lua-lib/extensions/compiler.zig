@@ -1,4 +1,4 @@
-//! Native helpers for lua-lib/compiler.lua.
+//! Native helpers for lua-lib/evm/compiler.lua.
 
 const extension = @import("extensions.zig");
 const crypto = extension.kernel.crypto;

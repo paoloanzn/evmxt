@@ -11,14 +11,14 @@
 
 cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
-local Gas = require("lua-lib.gas").Gas
+local Gas = require("lua-lib.evm.gas").Gas
 local function send(op) return coroutine.yield(op) end
 return {
     main = function()
         local gas = Gas.new({ gas_limit = 21000, max_priority_fee_per_gas = 1,
             max_fee_per_gas = 2 })
-        print("set_gas", send(Op.new("set_gas", gas)))
-        print("get_nonce", send(Op.new("get_nonce", nil)))
+        print("set_gas", send(Op.new("evm.set_gas", gas)))
+        print("get_nonce", send(Op.new("evm.get_nonce", nil)))
         print("done")
     end
 }
@@ -51,7 +51,7 @@ cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
 return {
     main = function()
-        coroutine.yield(Op.new("get_nonce", nil), Op.new("get_nonce", nil))
+        coroutine.yield(Op.new("evm.get_nonce", nil), Op.new("evm.get_nonce", nil))
         print("unreachable")
     end
 }
@@ -90,7 +90,7 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-return { main = function() coroutine.yield({ index = 8 }) print("unreachable") end }
+return { main = function() coroutine.yield({ index = 14 }) print("unreachable") end }
 LUA
 expect_process 'T2.7: the index after the last operation is unknown' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
@@ -111,7 +111,7 @@ cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
 return {
     main = function()
-        print("nonce", coroutine.yield(Op.new("get_nonce", nil)))
+        print("nonce", coroutine.yield(Op.new("evm.get_nonce", nil)))
         error("failed after an operation", 0)
     end
 }
@@ -140,7 +140,7 @@ local ops = require("lua-lib.ops")
 local Op = ops.Op
 return {
     main = function()
-        local promise = ops.async_send_op(Op.new("set_wallet", "0x" .. string.rep("0", 64)))
+        local promise = ops.async_send_op(Op.new("evm.set_wallet", "0x" .. string.rep("0", 64)))
         print("sent")
         ops.resolve_op(promise)
         print("unreachable")
@@ -159,8 +159,8 @@ local ops = require("lua-lib.ops")
 local Op = ops.Op
 return {
     main = function()
-        local first = ops.async_send_op(Op.new("get_chain_id", nil))
-        local second = ops.async_send_op(Op.new("get_chain_id", nil))
+        local first = ops.async_send_op(Op.new("evm.get_chain_id", nil))
+        local second = ops.async_send_op(Op.new("evm.get_chain_id", nil))
         print("second", ops.resolve_op(second))
         print("first", ops.resolve_op(first))
     end
@@ -182,8 +182,8 @@ local ops = require("lua-lib.ops")
 local Op = ops.Op
 return {
     main = function()
-        local wallet = ops.async_send_op(Op.new("set_wallet", "$KEY"))
-        print("nonce", ops.send_op(Op.new("get_nonce", nil)))
+        local wallet = ops.async_send_op(Op.new("evm.set_wallet", "$KEY"))
+        print("nonce", ops.send_op(Op.new("evm.get_nonce", nil)))
         print("set_wallet", ops.resolve_op(wallet))
     end
 }
@@ -203,7 +203,7 @@ local ops = require("lua-lib.ops")
 local Op = ops.Op
 return {
     main = function()
-        ops.async_send_op(Op.new("get_chain_id", nil))
+        ops.async_send_op(Op.new("evm.get_chain_id", nil))
         print("main returned")
     end
 }
@@ -222,7 +222,7 @@ local ops = require("lua-lib.ops")
 local Op = ops.Op
 return {
     main = function()
-        ops.async_send_op(Op.new("set_wallet", "0x" .. string.rep("0", 64)))
+        ops.async_send_op(Op.new("evm.set_wallet", "0x" .. string.rep("0", 64)))
         print("main returned")
     end
 }
@@ -239,7 +239,7 @@ local ops = require("lua-lib.ops")
 local Op = ops.Op
 return {
     main = function()
-        local promise = ops.async_send_op(Op.new("get_nonce", nil))
+        local promise = ops.async_send_op(Op.new("evm.get_nonce", nil))
         print(ops.resolve_op(promise))
         ops.resolve_op(promise)
         print("unreachable")
@@ -282,7 +282,7 @@ STDOUT
 STDERR
 
 cat > program.lua <<'LUA'
-return { main = function() coroutine.yield({ async = { index = 8 } }) print("unreachable") end }
+return { main = function() coroutine.yield({ async = { index = 14 } }) print("unreachable") end }
 LUA
 expect_process 'T2.19: an async Op with an unknown index is rejected when sent' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
@@ -295,7 +295,7 @@ local ops = require("lua-lib.ops")
 local Op = ops.Op
 return {
     main = function()
-        ops.async_send_op(Op.new("set_wallet", "0x1234"))
+        ops.async_send_op(Op.new("evm.set_wallet", "0x1234"))
         print("unreachable")
     end
 }

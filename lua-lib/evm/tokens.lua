@@ -6,7 +6,7 @@
 
 
 local M = {}
-local Chain = require("lua-lib.chains")
+local Chain = require("lua-lib.evm.chains")
 
 ---@class TokenDescriptor
 ---@field address string 

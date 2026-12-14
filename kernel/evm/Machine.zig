@@ -1,10 +1,10 @@
 //! The EVM chain: its operations, the state they leave for each other, and
 //! the services they run on, an Ethereum JSON-RPC node and secp256k1.
 //!
-//! The kernel runs it through `Runtime` (kernel/runtime.zig). Each operation
-//! is a tag of `Operation`, its input and result types follow from the tag
-//! (`Request`, `Result`), and `execute` runs it on the op thread. Only the op
-//! thread touches a Machine.
+//! The kernel runs it in a `runtime.Set` (kernel/runtime.zig), which names
+//! its operations "evm.<operation>". Each operation is a tag of `Operation`,
+//! its input and result types follow from the tag (`Request`, `Result`), and
+//! `execute` runs it on the op thread. Only the op thread touches a Machine.
 
 const std = @import("std");
 const codec = @import("../lua/codec.zig");
@@ -28,6 +28,8 @@ secp: crypto.Secp256k1,
 node: rpc.HttpClient,
 state: datastruct.Store(.{keys}),
 
+pub const name = "evm";
+
 pub const Error = ErrorMessage.Error || Scratch.Error;
 
 /// What operations leave for later ones.
@@ -49,18 +51,20 @@ pub const Gas = struct {
     max_fee: eth.Wei,
 };
 
-pub const Options = struct {
-    rpc_url: [:0]const u8,
-    environ: *const std.process.Environ.Map,
+/// global_config.evm in config.lua.
+pub const Config = struct {
+    /// The Ethereum JSON-RPC node; empty means none, and operations that
+    /// need one fail.
+    rpc_url: [:0]const u8 = "",
 };
 
 /// The most `init` takes from Static: the secp256k1 context and the RPC
 /// client's URL and proxies.
 pub const static_size = 128 * 1024;
 
-pub fn init(m: *Machine, gpa: std.mem.Allocator, static: Static, io: std.Io, options: Options) Static.Error!void {
+pub fn init(m: *Machine, gpa: std.mem.Allocator, static: Static, io: std.Io, environ: *const std.process.Environ.Map, config: Config) Static.Error!void {
     m.* = .{ .io = io, .secp = undefined, .node = undefined, .state = .empty };
-    m.node.transport.init(gpa, static, io, options.rpc_url, options.environ);
+    m.node.transport.init(gpa, static, io, config.rpc_url, environ);
     errdefer m.node.deinit();
     var seed: [32]u8 = undefined;
     io.random(&seed);
@@ -73,7 +77,7 @@ pub fn deinit(m: *Machine) void {
     m.node.deinit();
 }
 
-/// Values are the dispatch indices Lua sends as Op.index.
+/// Values are the operations' order; `runtime.Set` numbers them for Lua.
 pub const Operation = enum(u8) {
     call = 0,
     wallet_create = 1,
@@ -138,14 +142,14 @@ pub const KeyInput = struct {
     }
 };
 
-/// set_gas's input: a Gas object (lua-lib/gas.lua), with its fees as 32-byte
+/// set_gas's input: a Gas object (lua-lib/evm/gas.lua), with its fees as 32-byte
 /// big-endian strings.
 pub const GasInput = struct {
     gas_limit: u64,
     max_priority_fee_per_gas: [32]u8,
     max_fee_per_gas: [32]u8,
 
-    pub const lua_class: codec.Class = .{ .module = "lua-lib.gas", .name = "Gas" };
+    pub const lua_class: codec.Class = .{ .module = "lua-lib.evm.gas", .name = "Gas" };
     pub const expected = "a runtime context and a Gas object";
     pub const invalid = "invalid Gas object storage";
 };
@@ -161,11 +165,11 @@ pub const NewWallet = struct {
 /// and settings, broadcast it, and return its hash. The nonce moves to the
 /// next value once the node accepts the transaction.
 fn call(m: *Machine, s: Scratch, message: *ErrorMessage, contract: *const lua_abi.Call) Error![]const u8 {
-    if (!m.node.configured()) return message.fail("call requires an RPC URL", .{});
-    const wallet = m.state.ptr(keys.wallet) orelse return message.fail("call requires an active wallet", .{});
-    const chain_id = m.state.get(keys.chain_id) orelse return message.fail("call requires chain ID", .{});
-    const nonce = m.state.get(keys.nonce) orelse return message.fail("call requires a nonce", .{});
-    const gas = m.state.get(keys.gas) orelse return message.fail("call requires gas settings", .{});
+    if (!m.node.configured()) return message.fail("evm.call requires an RPC URL", .{});
+    const wallet = m.state.ptr(keys.wallet) orelse return message.fail("evm.call requires an active wallet", .{});
+    const chain_id = m.state.get(keys.chain_id) orelse return message.fail("evm.call requires chain ID", .{});
+    const nonce = m.state.get(keys.nonce) orelse return message.fail("evm.call requires a nonce", .{});
+    const gas = m.state.get(keys.gas) orelse return message.fail("evm.call requires gas settings", .{});
 
     const transaction: tx.Transaction = .{
         .chain_id = chain_id,
@@ -208,7 +212,7 @@ fn walletCreate(m: *Machine, message: *ErrorMessage) Error!NewWallet {
 
 /// Ask the node for its chain ID, keep it for signing, and return it.
 fn getChainId(m: *Machine, s: Scratch, message: *ErrorMessage) Error!i64 {
-    if (!m.node.configured()) return message.fail("get_chain_id requires an RPC URL", .{});
+    if (!m.node.configured()) return message.fail("evm.get_chain_id requires an RPC URL", .{});
 
     const response = try m.query(s, message, "eth_chainId", .{}, "Failed to query eth_chainId");
     var bytes: [8]u8 = undefined;
@@ -233,7 +237,7 @@ fn setWallet(m: *Machine, message: *ErrorMessage, input: *const KeyInput) Error!
 /// -1 without asking the node when no wallet is active.
 fn getNonce(m: *Machine, s: Scratch, message: *ErrorMessage) Error!i64 {
     const wallet = m.state.ptr(keys.wallet) orelse return -1;
-    if (!m.node.configured()) return message.fail("get_nonce requires an RPC URL", .{});
+    if (!m.node.configured()) return message.fail("evm.get_nonce requires an RPC URL", .{});
 
     const address = hex.encode(20, &wallet.address);
     const response = try m.query(s, message, "eth_getTransactionCount", .{ @as([]const u8, &address), "pending" }, "Failed to query eth_getTransactionCount");
@@ -257,8 +261,8 @@ fn setGas(m: *Machine, input: *const GasInput) bool {
 
 /// Return the active wallet's balance at "latest" as the node's 0x quantity.
 fn getBalance(m: *Machine, s: Scratch, message: *ErrorMessage) Error![]const u8 {
-    const wallet = m.state.ptr(keys.wallet) orelse return message.fail("get_balance requires an active wallet", .{});
-    if (!m.node.configured()) return message.fail("get_balance requires an RPC URL", .{});
+    const wallet = m.state.ptr(keys.wallet) orelse return message.fail("evm.get_balance requires an active wallet", .{});
+    if (!m.node.configured()) return message.fail("evm.get_balance requires an RPC URL", .{});
 
     const address = hex.encode(20, &wallet.address);
     const response = try m.query(s, message, "eth_getBalance", .{ @as([]const u8, &address), "latest" }, "eth_getBalance RPC request failed");
@@ -271,7 +275,7 @@ fn getBalance(m: *Machine, s: Scratch, message: *ErrorMessage) Error![]const u8 
 /// transaction and return the raw result data. The active wallet, if any,
 /// is the sender; the node picks the gas limit.
 fn ethCall(m: *Machine, s: Scratch, message: *ErrorMessage, contract: *const lua_abi.Call) Error![]const u8 {
-    if (!m.node.configured()) return message.fail("eth_call requires an RPC URL", .{});
+    if (!m.node.configured()) return message.fail("evm.eth_call requires an RPC URL", .{});
 
     const CallObject = struct { to: []const u8, data: []const u8, from: ?[]const u8 = null };
     const to = hex.encode(20, &contract.to);
@@ -289,7 +293,7 @@ fn ethCall(m: *Machine, s: Scratch, message: *ErrorMessage, contract: *const lua
 
 /// One RPC request; a failed request becomes `failure`.
 fn query(m: *Machine, s: Scratch, message: *ErrorMessage, method: []const u8, params: anytype, comptime failure: []const u8) Error![]const u8 {
-    return m.node.call(s, method, params) catch |err| switch (err) {
+    return m.node.call(s, []const u8, method, params) catch |err| switch (err) {
         error.ScratchFull => error.ScratchFull,
         error.RequestFailed => message.fail(failure, .{}),
     };

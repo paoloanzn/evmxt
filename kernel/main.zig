@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime.zig");
+const ErrorMessage = @import("ErrorMessage.zig");
 const Lua = lua.Lua;
 
 // The kernel code lua-lib/extensions reuses, through the "kernel" module.
@@ -10,10 +11,15 @@ pub const crypto = @import("crypto/main.zig");
 pub const evm = @import("evm/main.zig");
 pub const hex = @import("hex.zig");
 pub const lua = @import("lua/main.zig");
+pub const solana = @import("solana/main.zig");
 
-/// The chain program.lua runs against.
-pub const Machine = evm.Machine;
+/// The chains program.lua runs against, each configured by its table in
+/// global_config.
+pub const Machine = runtime.Set(.{ evm.Machine, solana.Machine });
 const Runtime = runtime.Runtime(Machine);
+
+/// The most text config.lua can hand the Machine, such as RPC URLs.
+const config_text_size = 16 * 1024;
 
 pub fn main(init: std.process.Init) u8 {
     const io = init.io;
@@ -34,13 +40,18 @@ pub fn main(init: std.process.Init) u8 {
         runtime.printError(io, "global_config must be a table", .{});
         return 1;
     }
-    if (config.getField(-1, "rpc_url") != .string) {
-        runtime.printError(io, "global_config.rpc_url must be a string", .{});
+    // The Machine borrows the configuration's text until the program ends.
+    var config_text: [config_text_size]u8 = undefined;
+    var config_owner: std.heap.FixedBufferAllocator = .init(&config_text);
+    var message: ErrorMessage = .{};
+    const machine_config = lua.codec.readConfig(Machine.Config, "global_config", config, -1, .init(&config_owner), &message) catch |err| {
+        switch (err) {
+            error.OperationFailed => runtime.printError(io, "{s}", .{message.text}),
+            error.ScratchFull => runtime.printError(io, "global_config holds more than {d} KiB of text", .{config_text_size >> 10}),
+        }
         return 1;
-    }
-    // The configuration state stays open while the runtime borrows the URL.
-    const rpc_url = config.toString(-1).?;
-    return if (Runtime.run(io, gpa, .{ .rpc_url = rpc_url, .environ = init.environ_map })) 0 else 1;
+    };
+    return if (Runtime.run(io, gpa, init.environ_map, machine_config)) 0 else 1;
 }
 
 test {
@@ -54,5 +65,6 @@ test {
     _ = @import("rpc/main.zig");
     _ = runtime;
     _ = @import("Scratch.zig");
+    _ = solana;
     _ = @import("Static.zig");
 }
