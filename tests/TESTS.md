@@ -1,7 +1,7 @@
 # Kernel tests
 
 This suite tests the `evmxt` executable only through what a Lua program and
-an Ethereum node can observe: the files the kernel reads, the JSON-RPC
+a JSON-RPC node can observe: the files the kernel reads, the JSON-RPC
 requests it sends, its stdout and stderr, and its exit status. No case reads
 or links `kernel/` code, so a rewritten kernel has to pass the same cases
 without editing them. This page explains how a run works, how to run the
@@ -12,9 +12,9 @@ suite, what it covers, how the mock node behaves, and how to add a case.
 1. `tests/run.sh` resolves the kernel executable. It uses `APP` when that is
    set; otherwise it builds the kernel and the Lua extensions with
    `zig build`.
-2. Each numbered file (`001-boot.sh` … `005-transactions.sh`) gets a fresh
+2. Each numbered file (`001-boot.sh` … `006-call-encoding.sh`) gets a fresh
    project directory. It holds a copy of `lua-lib/` and a default
-   `config.lua` that reads `RPC_URL`. All cases in a file share this
+   `config.lua` that gives every chain `RPC_URL` as its node. All cases in a file share this
    directory, in order.
 3. A case writes `program.lua`, and when it needs a node, an exchange file
    listing the requests it expects.
@@ -68,9 +68,10 @@ A passing run prints each case and command, then one line per file:
 ...
 ok: 001-boot.sh (13 cases)
 ok: 002-protocol.sh (20 cases)
-ok: 003-wallet.sh (12 cases)
-ok: 004-rpc-reads.sh (22 cases)
-ok: 005-transactions.sh (9 cases)
+ok: 003-wallet.sh (24 cases)
+ok: 004-rpc-reads.sh (29 cases)
+ok: 005-transactions.sh (20 cases)
+ok: 006-call-encoding.sh (17 cases)
 ```
 
 A failing case prints each difference, then `FAIL` with the case name, and the
@@ -126,23 +127,29 @@ The cases pin down the following contract:
 |---|---|---|
 | `001-boot.sh` | Configuration errors, loading `program.lua`, the shape of the returned table, errors in `main`. | 13 |
 | `002-protocol.sh` | Results flowing back into `main`, async sends and their promises, and malformed yields: a non-table, zero or two values, a bad or unknown index, an unknown or reused promise, bad data in an async Op. | 20 |
-| `003-wallet.sh` | `wallet_create` output, `set_wallet` key validation and replacement, `get_nonce` without a wallet. | 12 |
-| `004-rpc-reads.sh` | `get_chain_id`, `get_nonce`, `get_balance` and `eth_call`: request params, result parsing, RPC and HTTP errors, ABI encoding and argument errors. | 22 |
-| `005-transactions.sh` | Signed EIP-1559 transfers, the nonce advancing, missing prerequisites, rejected sends, `set_gas` validation. | 9 |
+| `003-wallet.sh` | `wallet_create` output, `set_wallet` key validation and replacement, a separate active wallet per chain, reads without a wallet. | 24 |
+| `004-rpc-reads.sh` | Chain ID, nonce, balances, slot, blockhash and `eth_call`: request params, result parsing, RPC and HTTP errors, missing wallet or node. | 29 |
+| `005-transactions.sh` | Signed EIP-1559 transfers and the nonce advancing; one signed transaction from a list of calls, a fresh blockhash per send, the wallet as only signer, unreadable targets; missing prerequisites, rejected sends, invalid replies. | 20 |
+| `006-call-encoding.sh` | Compiled calls encoded as ABI calldata and Borsh instruction data: every type, nesting, prefixes, and argument errors that name their path. | 17 |
 
-Expected calldata, addresses, signed transactions and hashes were computed
-with eth-account and eth_abi, an implementation independent of evmxt. They
-were never copied from evmxt's own output, so the cases check that ABI
-encoding and signing are correct, not merely unchanged. The comment at the top
-of each file lists the inputs used. `wallet_create` returns random keys, so
-its cases check properties instead: length and lowercase hex, two wallets
-differing, and the created key controlling the created address.
+Expected values were computed with implementations independent of evmxt:
+eth-account and eth_abi for EVM calldata, addresses, signed transactions and
+hashes; solders for Solana keys, addresses, signed transactions and
+signatures; borsh-construct for Borsh instruction data. They were never copied
+from evmxt's own output, so the cases check that encoding and signing are
+correct, not merely unchanged. These tools are not dependencies of the suite.
+The comment at the top of each file or section lists the inputs used.
+`wallet_create` returns random keys, so its cases check properties instead:
+length and encoding, two wallets differing, and the created key controlling
+the created address.
 
 ## The mock node
 
-`mock-rpc.rb` stands in for an Ethereum node. It listens on `127.0.0.1` on a
+`mock-rpc.rb` stands in for a JSON-RPC node. It listens on `127.0.0.1` on a
 free port, runs the command with `RPC_URL` pointing at itself, and exits with
-the command's exit status.
+the command's exit status. The default `config.lua` gives every chain
+`RPC_URL`, so one mock answers both EVM and Solana requests, in the order the
+case lists them.
 
 ```bash
 ruby tests/mock-rpc.rb EXCHANGES COMMAND [ARG...]
@@ -198,12 +205,12 @@ all. Cases that should not touch the network use `no-rpc.jsonl` for this.
 ```sh
 cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
-return { main = function() print(coroutine.yield(Op.new("get_chain_id", nil))) end }
+return { main = function() print(coroutine.yield(Op.new("evm.get_chain_id", nil))) end }
 LUA
 cat > rpc.jsonl <<'RPC'
 {"method":"eth_chainId","params":[],"result":"0x1"}
 RPC
-expect_process 'T4.23: get_chain_id returns mainnet as 1' 0 \
+expect_process 'T4.30: evm.get_chain_id returns mainnet as 1' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 1
 STDOUT
