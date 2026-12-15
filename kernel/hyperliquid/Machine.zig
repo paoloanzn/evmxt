@@ -131,10 +131,7 @@ pub fn execute(m: *Machine, comptime op: Operation, request: *const Request(op),
 
 /// Which network fields' text is used, set by Config.testnet. A signature
 /// for one network is refused by the other.
-pub const Network = enum(u1) {
-    mainnet = 0,
-    testnet = 1,
-};
+pub const Network = enum(u1) { mainnet, testnet };
 
 const invalid_key = "invalid private_key: expected a 32-byte secp256k1 key in hex";
 
@@ -189,7 +186,7 @@ fn address(public_key: *const crypto.PublicKey) [20]u8 {
 /// server's response, such as an order's statuses. A refused action fails
 /// with the server's reason.
 fn call(m: *Machine, s: Scratch, message: *ErrorMessage, action: *const lua_action.Action) Error!codec.Json {
-    const op_name = "hyperliquid.call";
+    const op_name = name ++ ".call";
     const wallet = m.state.ptr(keys.wallet) orelse return message.fail(op_name ++ " requires an active wallet", .{});
     if (!m.node.configured()) return message.fail(op_name ++ " requires a WebSocket URL", .{});
 
@@ -202,65 +199,42 @@ fn call(m: *Machine, s: Scratch, message: *ErrorMessage, action: *const lua_acti
 
     for (action.encoded.nonces) |at| msgpack.patchUint64(action.encoded.msgpack[at..][0..9], nonce);
     const body = try m.assemble(s, &action.encoded);
-
     var hashed: std.Io.Writer.Allocating = .init(s.allocator());
     actionHashInput(&hashed.writer, body, nonce, action.vault, action.expires_after) catch return error.ScratchFull;
-    const filled: Filled = .{ .network = m.network, .nonce = nonce, .action_hash = crypto.keccak256(hashed.written()) };
-    var digest_input: [66]u8 = undefined;
-    digest_input[0..2].* = .{ 0x19, 0x01 };
-    digest_input[2..34].* = try hashStruct(s, &action.signature.domain, filled);
-    digest_input[34..66].* = try hashStruct(s, &action.signature.message, filled);
-    const digest = crypto.keccak256(&digest_input);
+    const action_hash = crypto.keccak256(hashed.written());
+    const nonce_word = std.mem.toBytes(std.mem.nativeToBig(u256, nonce));
+    const domain = m.hashStruct(&action.signature.domain, &nonce_word, &action_hash);
+    const struct_hash = m.hashStruct(&action.signature.message, &nonce_word, &action_hash);
+    const digest = crypto.keccak256(&([2]u8{ 0x19, 0x01 } ++ domain ++ struct_hash));
     const signature = m.secp.sign(&wallet.key, &digest) orelse return message.fail(op_name ++ ": signing failed", .{});
 
-    m.post_id += 1;
-    var request: std.Io.Writer.Allocating = .init(s.allocator());
-    writeAction(&request.writer, m.post_id, body, nonce, signature, action.vault, action.expires_after) catch |err| switch (err) {
-        error.WriteFailed => return error.ScratchFull,
-        error.Invalid => return message.fail(op_name ++ ": the action is not valid MessagePack", .{}),
-    };
-    const no_reply = op_name ++ ": no reply to nonce {d}; resend with this nonce so that it is taken at most once";
-    m.node.send(request.written()) catch return message.fail(no_reply, .{nonce});
-    const payload = m.awaitPost(s, message, m.post_id, op_name) catch |err| switch (err) {
-        error.RequestFailed => return message.fail(no_reply, .{nonce}),
+    const payload = m.post(s, message, op_name, body, .{ .action = action, .nonce = nonce, .signature = signature }) catch |err| switch (err) {
+        error.RequestFailed => return message.fail(op_name ++ ": no reply to nonce {d}; resend with this nonce so that it is taken at most once", .{nonce}),
         else => |e| return e,
     };
-
     // { status = "ok", response = <result> } or { status = "err", response = <reason> }.
-    const invalid = op_name ++ ": the node sent an unexpected reply";
-    const status = try jsonAt(s, payload, &.{"status"}) orelse return message.fail(invalid, .{});
+    const status = try jsonAt(s, payload, &.{"status"}) orelse return message.fail(op_name ++ unexpected_reply, .{});
     const response = try jsonAt(s, payload, &.{"response"}) orelse "null";
     if (!std.mem.eql(u8, status, "\"ok\"")) {
-        const reason = try jsonString(s, response) orelse try jsonString(s, status) orelse return message.fail(invalid, .{});
+        const reason = try jsonString(s, response) orelse try jsonString(s, status) orelse return message.fail(op_name ++ unexpected_reply, .{});
         return message.fail(op_name ++ ": {s}", .{reason});
     }
-    return codec.Json.init(response) orelse message.fail(invalid, .{});
+    return codec.Json.init(response) orelse message.fail(op_name ++ unexpected_reply, .{});
 }
 
 /// Send the read and return the server's answer.
 fn info(m: *Machine, s: Scratch, message: *ErrorMessage, query: *const lua_action.Query) Error!codec.Json {
-    const op_name = "hyperliquid.info";
+    const op_name = name ++ ".info";
     if (!m.node.configured()) return message.fail(op_name ++ " requires a WebSocket URL", .{});
-    const body = try m.assemble(s, &query.encoded);
-
-    m.post_id += 1;
-    var request: std.Io.Writer.Allocating = .init(s.allocator());
-    writeInfo(&request.writer, m.post_id, body) catch |err| switch (err) {
-        error.WriteFailed => return error.ScratchFull,
-        error.Invalid => return message.fail(op_name ++ ": the request is not valid MessagePack", .{}),
-    };
-    const no_reply = op_name ++ ": no reply";
-    m.node.send(request.written()) catch return message.fail(no_reply, .{});
-    const payload = m.awaitPost(s, message, m.post_id, op_name) catch |err| switch (err) {
-        error.RequestFailed => return message.fail(no_reply, .{}),
+    const payload = m.post(s, message, op_name, try m.assemble(s, &query.encoded), null) catch |err| switch (err) {
+        error.RequestFailed => return message.fail(op_name ++ ": no reply", .{}),
         else => |e| return e,
     };
-
-    // { type = <the request's type>, data = <answer> }.
-    const data = try jsonAt(s, payload, &.{"data"}) orelse
-        return message.fail(op_name ++ ": the node sent an unexpected reply", .{});
-    return codec.Json.init(data) orelse message.fail(op_name ++ ": the node sent an unexpected reply", .{});
+    // { type = <the request's type>, data = <answer> }. Json.init refuses "".
+    return codec.Json.init(try jsonAt(s, payload, &.{"data"}) orelse "") orelse message.fail(op_name ++ unexpected_reply, .{});
 }
+
+const unexpected_reply = ": the node sent an unexpected reply";
 
 /// The action's MessagePack with each network field's text for `m.network`.
 fn assemble(m: *Machine, s: Scratch, encoded: *const lua_action.Encoded) Error![]const u8 {
@@ -270,40 +244,26 @@ fn assemble(m: *Machine, s: Scratch, encoded: *const lua_action.Encoded) Error![
     var from: usize = 0;
     for (encoded.networks) |field| {
         w.writeAll(encoded.msgpack[from..field.at]) catch return error.ScratchFull;
-        msgpack.string(w, field.text[@backingInt(m.network)]) catch |err| switch (err) {
-            error.WriteFailed => return error.ScratchFull,
-            else => unreachable, // Lua strings are far shorter than 4 GiB.
-        };
+        // Lua strings are far shorter than MessagePack's 4 GiB limit.
+        msgpack.string(w, field.text[@backingInt(m.network)]) catch return error.ScratchFull;
         from = field.at;
     }
     w.writeAll(encoded.msgpack[from..]) catch return error.ScratchFull;
     return out.written();
 }
 
-/// What the Machine fills a signed member with.
-const Filled = struct {
-    network: Network,
-    nonce: u64,
-    action_hash: [32]u8,
-};
-
-/// An EIP-712 struct's hash: keccak256 of its type hash and its words.
-fn hashStruct(s: Scratch, typed: *const lua_action.Struct, filled: Filled) Error![32]u8 {
-    const bytes = try s.alloc(u8, 32 * (1 + typed.words.len));
-    bytes[0..32].* = typed.type_hash;
-    for (typed.words, 1..) |word, i| {
-        const out = bytes[32 * i ..][0..32];
-        switch (word) {
-            .value => |value| out.* = value,
-            .network => |pair| out.* = pair[@backingInt(filled.network)],
-            .nonce => {
-                out.* = @splat(0);
-                std.mem.writeInt(u64, out[24..32], filled.nonce, .big);
-            },
-            .action_hash => out.* = filled.action_hash,
-        }
-    }
-    return crypto.keccak256(bytes);
+/// An EIP-712 struct's hash: keccak256 of its type hash and its words, with
+/// the Machine's network and the given nonce and action_hash words filled.
+fn hashStruct(m: *const Machine, typed: *const lua_action.Struct, nonce: *const [32]u8, action_hash: *const [32]u8) [32]u8 {
+    var hash: std.crypto.hash.sha3.Keccak256 = .init(.{});
+    hash.update(&typed.type_hash);
+    for (typed.words) |*word| hash.update(switch (word.*) {
+        .value => |*value| value,
+        .network => |*pair| &pair[@backingInt(m.network)],
+        .nonce => nonce,
+        .action_hash => action_hash,
+    });
+    return hash.finalResult();
 }
 
 /// The bytes action_hash hashes: the action's MessagePack, its nonce, then
@@ -322,43 +282,23 @@ fn actionHashInput(w: *std.Io.Writer, body: []const u8, nonce: u64, vault: ?[20]
     }
 }
 
-/// Write the post request of a signed action.
-fn writeAction(
-    w: *std.Io.Writer,
-    id: u64,
-    body: []const u8,
-    nonce: u64,
-    signature: crypto.Signature,
-    vault: ?[20]u8,
-    expires_after: ?u64,
-) msgpack.JsonError!void {
-    try w.print("{{\"method\":\"post\",\"id\":{d},\"request\":{{\"type\":\"action\",\"payload\":{{\"action\":", .{id});
-    if ((try msgpack.toJson(w, body)).len != 0) return error.Invalid;
-    var r: [32]u8 = undefined;
-    var s: [32]u8 = undefined;
-    std.mem.writeInt(u256, &r, signature.r, .big);
-    std.mem.writeInt(u256, &s, signature.s, .big);
-    try w.print(",\"nonce\":{d},\"signature\":{{\"r\":\"{s}\",\"s\":\"{s}\",\"v\":{d}}}", .{
-        nonce, &hex.encode(32, &r), &hex.encode(32, &s), @as(u8, 27) + signature.y_parity,
-    });
-    if (vault) |bytes| try w.print(",\"vaultAddress\":\"{s}\"", .{&hex.encode(20, &bytes)});
-    if (expires_after) |ms| try w.print(",\"expiresAfter\":{d}", .{ms});
-    try w.writeAll("}}}");
-}
+/// What a signed action's post sends besides its body.
+const Signed = struct { action: *const lua_action.Action, nonce: u64, signature: crypto.Signature };
 
-/// Write the post request of a read.
-fn writeInfo(w: *std.Io.Writer, id: u64, body: []const u8) msgpack.JsonError!void {
-    try w.print("{{\"method\":\"post\",\"id\":{d},\"request\":{{\"type\":\"info\",\"payload\":", .{id});
-    if ((try msgpack.toJson(w, body)).len != 0) return error.Invalid;
-    try w.writeAll("}}");
-}
+/// Post `body` as a read, or as an action with `signed`, and return the
+/// reply's payload as JSON text, skipping other messages. A post the server
+/// could not read fails with its reason.
+fn post(m: *Machine, s: Scratch, message: *ErrorMessage, comptime op_name: []const u8, body: []const u8, signed: ?Signed) (Error || rpc.WebSocket.Error)![]const u8 {
+    m.post_id += 1;
+    var request: std.Io.Writer.Allocating = .init(s.allocator());
+    writePost(&request.writer, m.post_id, body, signed) catch |err| switch (err) {
+        error.WriteFailed => return error.ScratchFull,
+        error.Invalid => return message.fail(op_name ++ ": the {s} is not valid MessagePack", .{if (signed == null) "request" else "action"}),
+    };
+    try m.node.send(request.written());
 
-/// Read messages until the reply to post `id`, skipping others, and return
-/// its payload as JSON text. A post the server could not read fails with
-/// its reason.
-fn awaitPost(m: *Machine, s: Scratch, message: *ErrorMessage, id: u64, comptime op_name: []const u8) (Error || rpc.WebSocket.Error)![]const u8 {
     var id_text: [20]u8 = undefined;
-    const want = std.fmt.bufPrint(&id_text, "{d}", .{id}) catch unreachable;
+    const want = std.fmt.bufPrint(&id_text, "{d}", .{m.post_id}) catch unreachable;
     while (true) {
         const text = try m.node.receive(s);
         const channel = try jsonAt(s, text, &.{"channel"}) orelse {
@@ -375,12 +315,30 @@ fn awaitPost(m: *Machine, s: Scratch, message: *ErrorMessage, id: u64, comptime 
         // { channel = "post", data = { id, response = { type, payload } } }
         const reply_id = try jsonAt(s, text, &.{ "data", "id" }) orelse continue;
         if (!std.mem.eql(u8, reply_id, want)) continue;
-        const invalid = op_name ++ ": the node sent an unexpected reply";
-        const payload = try jsonAt(s, text, &.{ "data", "response", "payload" }) orelse return message.fail(invalid, .{});
+        const payload = try jsonAt(s, text, &.{ "data", "response", "payload" }) orelse return message.fail(op_name ++ unexpected_reply, .{});
         // { type = "error", payload = <reason> }
         if (try jsonString(s, payload)) |reason| return message.fail(op_name ++ ": {s}", .{reason});
         return payload;
     }
+}
+
+/// Write post request `id`: a read's payload is its body as JSON; an
+/// action's is { action, nonce, signature } and its target.
+fn writePost(w: *std.Io.Writer, id: u64, body: []const u8, signed: ?Signed) msgpack.JsonError!void {
+    try w.print("{{\"method\":\"post\",\"id\":{d},\"request\":{{\"type\":\"{s}\",\"payload\":{s}", .{
+        id, if (signed == null) "info" else "action", if (signed == null) "" else "{\"action\":",
+    });
+    if ((try msgpack.toJson(w, body)).len != 0) return error.Invalid;
+    if (signed) |a| {
+        const sig = a.signature;
+        try w.print(",\"nonce\":{d},\"signature\":{{\"r\":\"0x{x:0>64}\",\"s\":\"0x{x:0>64}\",\"v\":{d}}}", .{
+            a.nonce, sig.r, sig.s, @as(u8, 27) + sig.y_parity,
+        });
+        if (a.action.vault) |bytes| try w.print(",\"vaultAddress\":\"{s}\"", .{&hex.encode(20, &bytes)});
+        if (a.action.expires_after) |ms| try w.print(",\"expiresAfter\":{d}", .{ms});
+        try w.writeByte('}');
+    }
+    try w.writeAll("}}");
 }
 
 /// The JSON text of the value at `path`, a list of object keys, in the
