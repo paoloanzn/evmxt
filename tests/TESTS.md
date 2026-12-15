@@ -13,7 +13,7 @@ suite, what it covers, how the mock node behaves, and how to add a case.
    set; otherwise it builds the kernel and the Lua extensions with
    `zig build`.
 2. Each numbered file (`001-boot.sh` … `006-call-encoding.sh`) gets a fresh
-   project directory. It holds a copy of `lua-lib/` and a default
+   project directory. It holds a copy of `lua-lib/` and `plugins/` and a default
    `config.lua` that gives every chain the mock as its node: `RPC_URL` for
    EVM and Solana, `WS_URL` for Hyperliquid. All cases in a file share this
    directory, in order.
@@ -129,8 +129,8 @@ The cases pin down the following contract:
 | `001-boot.sh` | Configuration errors, loading `program.lua`, the shape of the returned table, errors in `main`. | 13 |
 | `002-protocol.sh` | Results flowing back into `main`, async sends and their promises, and malformed yields: a non-table, zero or two values, a bad or unknown index, an unknown or reused promise, bad data in an async Op. | 20 |
 | `003-wallet.sh` | `wallet_create` output, `set_wallet` key validation and replacement, a separate active wallet per chain, reads without a wallet. | 30 |
-| `004-rpc-reads.sh` | Chain ID, nonce, balances, slot, blockhash and `eth_call`: request params, result parsing, RPC and HTTP errors, missing wallet or node; exchange reads posted over WebSocket, their answers as Lua values, refusals and unreadable reads. | 36 |
-| `005-transactions.sh` | Signed EIP-1559 transfers and the nonce advancing; one signed transaction from a list of calls, a fresh blockhash per send, the wallet as only signer, unreadable targets; signed actions posted over WebSocket (the EIP-712 typed data each Call names, over the action's hash or its fields, vault, expiry, network fields, nonces from the clock), answers as Lua values, skipped messages, refusals and missing replies; missing prerequisites, rejected sends, invalid replies. | 38 |
+| `004-rpc-reads.sh` | Chain ID, nonce, balances, slot, blockhash and `eth_call`: request params, result parsing, RPC and HTTP errors, missing wallet or node; exchange reads posted over WebSocket, their answers as Lua values, refusals and unreadable reads; every HyperCore read plugin's request. | 49 |
+| `005-transactions.sh` | Signed EIP-1559 transfers and the nonce advancing; one signed transaction from a list of calls, a fresh blockhash per send, the wallet as only signer, unreadable targets; signed actions posted over WebSocket (the EIP-712 typed data each Call names, over the action's hash or its fields, vault, expiry, network fields, nonces from the clock), answers as Lua values, skipped messages, refusals and missing replies; missing prerequisites, rejected sends, invalid replies; every HyperCore trading and transfer plugin action, posted and signed. | 61 |
 | `006-call-encoding.sh` | Compiled calls encoded as ABI calldata, Borsh instruction data and MessagePack actions: every type, nesting, prefixes, canonical decimals and hex, and argument errors that name their path. | 30 |
 
 Expected values were computed with implementations independent of evmxt:

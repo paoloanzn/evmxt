@@ -529,3 +529,52 @@ STDOUT
 (c) error: ${rest#*:}
 STDERR
 done
+
+# Plugins ---------------------------------------------------------------------
+# Each action in plugins/hypercore_trading and plugins/hypercore_transfers is
+# posted as the Python SDK builds it and signed as the SDK signs it
+# (sign_l1_action, or its sign_*_action for a user-signed one), with HL_KEY
+# and nonce 1700000000000. Actions the SDK has no method for (modify,
+# twapOrder, twapCancel) follow the exchange's documentation. Each entry is
+# name|Lua call|action|signature.
+while IFS='|' read -r name call action signature <&5; do
+    cat > program.lua <<LUA
+local T = require("plugins.hypercore_trading.hypercore_trading")
+local X = require("plugins.hypercore_transfers.hypercore_transfers")
+local Op = require("lua-lib.ops").Op
+return { main = function()
+    coroutine.yield(Op.new("hyperliquid.set_wallet", "$HL_KEY"))
+    print(coroutine.yield(Op.new("hyperliquid.call", { $call, nonce = 1700000000000 })).type)
+end }
+LUA
+    hl_post "$action" 1700000000000 "$signature" '' '{"status":"ok","response":{"type":"default"}}' > rpc.jsonl
+    expect_process "T5.31: a HyperCore plugin action is posted and signed as the SDK does ($name)" 0 \
+        ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+default
+STDOUT
+STDERR
+done 5<<'ACTIONS'
+order|T.order({ { 0, true, "30000", "0.001", false, { { "Alo" } }, "0x00112233445566778899aabbccddeeff" }, { 1, false, "2000", "0.01", true, { false, { true, "1900", "sl" } } } }, "normalTpsl", { "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", 10 })|{"type":"order","orders":[{"a":0,"b":true,"p":"30000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}},"c":"0x00112233445566778899aabbccddeeff"},{"a":1,"b":false,"p":"2000","s":"0.01","r":true,"t":{"trigger":{"isMarket":true,"triggerPx":"1900","tpsl":"sl"}}}],"grouping":"normalTpsl","builder":{"b":"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","f":10}}|{"r":"0xd22abd701f5cc0b255689c9a15dfbbd10c64e5b9bfdc87634ba5ead3cd0702e3","s":"0x653a9a8cd7185999a84e216ea5b8774fc47cce09d5febbf65548fe8527737274","v":27}
+cancel|T.cancel({ { 0, 123456789012 } })|{"type":"cancel","cancels":[{"a":0,"o":123456789012}]}|{"r":"0x2b3c71a03e19cd3760cc8812f38b7214d83ea88bac5e8c40933e9d61a77c6c8b","s":"0x438e202b55b5a5728bb429bb33816c377bdab1d525acb3d2f68ffbf0c5d23f77","v":27}
+cancelByCloid|T.cancelByCloid({ { 0, "0x00112233445566778899aabbccddeeff" } })|{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"0x00112233445566778899aabbccddeeff"}]}|{"r":"0x47c5bdd3bd656ab107f2ee39a21a0824207043356466f798804f42c706d25f42","s":"0x52aef75346b0ee465dd0338beb4c6017b65c059ddefea590e85cbc8b3a3c4e33","v":28}
+modify|T.modify(123456789012, { 0, true, "30000", "0.001", false, { { "Alo" } }, "0x00112233445566778899aabbccddeeff" })|{"type":"modify","oid":123456789012,"order":{"a":0,"b":true,"p":"30000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}},"c":"0x00112233445566778899aabbccddeeff"}}|{"r":"0x26996aaecce333571f2e004fa0a8d2b326905d90cc3215f74744adad413d38e1","s":"0x391deb6ff1a5eb49f3676b8e4816e18bf91f8702b4b127d48ce0bb6d4bf8cb55","v":28}
+modifyByCloid|T.modifyByCloid("0x00112233445566778899aabbccddeeff", { 0, true, "30000", "0.001", false, { { "Alo" } }, "0x00112233445566778899aabbccddeeff" })|{"type":"modify","oid":"0x00112233445566778899aabbccddeeff","order":{"a":0,"b":true,"p":"30000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}},"c":"0x00112233445566778899aabbccddeeff"}}|{"r":"0x7444b58907a70eab4bec0736a37b79618a7159d3c28be454f35091f0f160a4a1","s":"0x3efc223cbe5898420041bd2ff5ba07abf24dbc2a5ed82f41a5c65a366879d3bc","v":28}
+batchModify|T.batchModify({ { 123456789012, { 0, true, "30000", "0.001", false, { { "Alo" } }, "0x00112233445566778899aabbccddeeff" } } })|{"type":"batchModify","modifies":[{"oid":123456789012,"order":{"a":0,"b":true,"p":"30000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}},"c":"0x00112233445566778899aabbccddeeff"}}]}|{"r":"0x72e1a853e5fde0771bcf533204daafc3883d30d5ed1f67222666698cd0ceb7fe","s":"0x33658ceec3e06f6e8743b2a34f676d87800b022765a56cd9aee339edfdbdd844","v":27}
+batchModifyByCloid|T.batchModifyByCloid({ { "0x00112233445566778899aabbccddeeff", { 0, true, "30000", "0.001", false, { { "Alo" } }, "0x00112233445566778899aabbccddeeff" } } })|{"type":"batchModify","modifies":[{"oid":"0x00112233445566778899aabbccddeeff","order":{"a":0,"b":true,"p":"30000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}},"c":"0x00112233445566778899aabbccddeeff"}}]}|{"r":"0x605afa6718ae1a3c660cdcd5bbe117e7a4d8f878c98d5d620b9cdbfcafc16be4","s":"0x1cf442c5ccd2c686ee78b1e79a4ead6f005f2204b5bea1d541b873851d08ee6d","v":27}
+scheduleCancel|T.scheduleCancel(1700000060000)|{"type":"scheduleCancel","time":1700000060000}|{"r":"0xbcd4bd0c7df8f6064c86bc6b08196f9a84f54d093af4a8228d937088e1e8e6f6","s":"0x009ad5f65c24f30c9fb081f32e0912dda6ecfa9e4c3c8bb3916af5feaeaead8b","v":27}
+scheduleCancel unset|T.scheduleCancel(nil)|{"type":"scheduleCancel"}|{"r":"0x5af517b5f7703218248c32872bd8b9823b4edac58a6e2a2a99d7cf133440c92d","s":"0x4b2925552d3a39d8c88ab7d3c1983bb6c041242307a8625b378adf9510040555","v":28}
+updateLeverage|T.updateLeverage(0, true, 5)|{"type":"updateLeverage","asset":0,"isCross":true,"leverage":5}|{"r":"0x55e97652574531f3ab0e059fc4dcae66dcb93121b6652f44b0e6c0674ae54a29","s":"0x0bebff59a60ef5683433b3231de2adcea2eacbf17d2f06141b3008413e1ae969","v":27}
+updateIsolatedMargin|T.updateIsolatedMargin(0, true, -1500000)|{"type":"updateIsolatedMargin","asset":0,"isBuy":true,"ntli":-1500000}|{"r":"0xff8e5201ed431fbdb8155b4e3d66a579b4461cf3b4a647502ea34f031dd11313","s":"0x6be0a6b2b7edca7c081e055c0b940b857fcc7c53b7c6fa61c629e656c3f2ad94","v":28}
+twapOrder|T.twapOrder({ 0, true, "0.01", false, 30, false })|{"type":"twapOrder","twap":{"a":0,"b":true,"s":"0.01","r":false,"m":30,"t":false}}|{"r":"0x0effcbd531b0701bbfbb63cdfa5427827854b9ef99926b6cb231c63684c6157d","s":"0x4aeb8410165f30b27ae227f9901cf805005aeebe006a1f4e3e67c8f84a58fe99","v":28}
+twapCancel|T.twapCancel(0, 12345)|{"type":"twapCancel","a":0,"t":12345}|{"r":"0x762c730ab9f442c63b45b8d4dbfc3764322c5d7df8e16d0d92a163cb4576ee69","s":"0x5041536a73cd4b0e2b279a65098f6c113ce6aaa945d081b45f5901499ffe0d69","v":27}
+noop|T.noop()|{"type":"noop"}|{"r":"0x330034527a84f76166e7091daec25b7ca4183b78991de03b81e86ee4e54b3d46","s":"0x1993c30621c94212f76ebe4b764ca7d43ef033ad18a52a1e138a360d9d95a723","v":27}
+vaultTransfer|X.vaultTransfer("0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", true, 1000000)|{"type":"vaultTransfer","vaultAddress":"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","isDeposit":true,"usd":1000000}|{"r":"0x1f3b6707ce42d765d3555765e4ce5dbe51f0ac6af810298eb7254a00bcb945d7","s":"0x2489c7a4a9bf28e8bbb1f16b9c6fe762cbba180042f66fcb06be8a94d59ee604","v":27}
+subAccountTransfer|X.subAccountTransfer("0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", false, 1000000)|{"type":"subAccountTransfer","subAccountUser":"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","isDeposit":false,"usd":1000000}|{"r":"0x97c69e7d00d4360a949eeb7cf51acfbb5a8f6a84fb8d80ed9d26dddd55a44df1","s":"0x05030b0796463ebff4767fb4ef67ec33e0dc204fb0bbed7d5bd57876c4a9696a","v":28}
+usdSend|X.usdSend("0x0000000000000000000000000000000000000001", "1.5")|{"type":"usdSend","destination":"0x0000000000000000000000000000000000000001","amount":"1.5","time":1700000000000,"signatureChainId":"0x66eee","hyperliquidChain":"Mainnet"}|{"r":"0x5e71753cb2fe298123e9f799d57a998145d813ef07a8ecf1da9264ac8e5465f0","s":"0x12bfaa6e29f1938055ab3d2ffe3d7ac689ffacdb5711263bd6d3ddf2afe91aeb","v":27}
+spotSend|X.spotSend("0x0000000000000000000000000000000000000001", "PURR:0xc4bf3f870c0e9465323c0b6ed28096c2", "2")|{"type":"spotSend","destination":"0x0000000000000000000000000000000000000001","token":"PURR:0xc4bf3f870c0e9465323c0b6ed28096c2","amount":"2","time":1700000000000,"signatureChainId":"0x66eee","hyperliquidChain":"Mainnet"}|{"r":"0x401ecd0fc158b5ddf603c7f39a9adb77a14cd092ad62e811523dbf6ff36e5c52","s":"0x0f64555525dcecb4482828686731d80d29ffd053952fea26f63fc2c0e1f72f3b","v":27}
+withdraw3|X.withdraw3("0x0000000000000000000000000000000000000001", "2")|{"type":"withdraw3","destination":"0x0000000000000000000000000000000000000001","amount":"2","time":1700000000000,"signatureChainId":"0x66eee","hyperliquidChain":"Mainnet"}|{"r":"0xc986b3b1e3a2ebc1e79b73e1604ee22ebb3bfe390a54670eeb73cdff3c9e55e2","s":"0x24abc27fe1f4098c539081d7406115605cf2e89f9b5cf29b0078158a22240782","v":27}
+usdClassTransfer|X.usdClassTransfer("1.0", true)|{"type":"usdClassTransfer","amount":"1.0","toPerp":true,"nonce":1700000000000,"signatureChainId":"0x66eee","hyperliquidChain":"Mainnet"}|{"r":"0x5b433a15c2f50ce75734844489d78a865e849d1ec7a22efa91fff1375d2f741d","s":"0x684dec06974c2324bb82535886a043a276e2bdec83cc678526ec526dbe657956","v":27}
+sendAsset|X.sendAsset("0x0000000000000000000000000000000000000001", "", "spot", "USDC:0x6d1e7cde53ba9467b783cb7c530ce054", "1", "")|{"type":"sendAsset","destination":"0x0000000000000000000000000000000000000001","sourceDex":"","destinationDex":"spot","token":"USDC:0x6d1e7cde53ba9467b783cb7c530ce054","amount":"1","fromSubAccount":"","nonce":1700000000000,"signatureChainId":"0x66eee","hyperliquidChain":"Mainnet"}|{"r":"0x1ce213175f634525b4604234e01fa4cc43f0de6b90d54a0c400ce69048b6feb8","s":"0x48040563c9523c04c37a504bba1341d52a77836a60a1686fd98747b7f0a732cd","v":27}
+approveAgent|X.approveAgent("0x00000000000000000000000000000000000000aa", "bot")|{"type":"approveAgent","agentAddress":"0x00000000000000000000000000000000000000aa","agentName":"bot","nonce":1700000000000,"signatureChainId":"0x66eee","hyperliquidChain":"Mainnet"}|{"r":"0x82ec6d9bb9611f5cb8c60752773fedf7dcb3e9b120aca5bac11da58110b1109e","s":"0x7312e76f5531ab3bd4498c74d1f06a8b252a393e38510a1f44ef1baf1479488b","v":27}
+approveBuilderFee|X.approveBuilderFee("0.01%", "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd")|{"type":"approveBuilderFee","maxFeeRate":"0.01%","builder":"0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","nonce":1700000000000,"signatureChainId":"0x66eee","hyperliquidChain":"Mainnet"}|{"r":"0xc3f43d6cba96ed66f58d11aecb393e57169c75a8076335b07811d79c77894ce6","s":"0x3966aa8228923613a0c31dcfa5198b77c2a9074bdfe52dc1a14b55d676297c22","v":28}
+ACTIONS

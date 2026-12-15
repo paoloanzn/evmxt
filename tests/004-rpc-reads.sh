@@ -457,3 +457,35 @@ STDOUT
 (c) error: ${rest#*:}
 STDERR
 done
+
+# Each read in plugins/hypercore_info posts the request Hyperliquid's Python
+# SDK posts for it (Info.meta, Info.l2_snapshot, ...), with dex "" where the
+# SDK sends it. Each entry is name|Lua call|request payload.
+while IFS='|' read -r name call payload <&5; do
+    cat > program.lua <<LUA
+local Info = require("plugins.hypercore_info.hypercore_info")
+local Op = require("lua-lib.ops").Op
+return { main = function() print(coroutine.yield(Op.new("hyperliquid.info", { $call })).ok) end }
+LUA
+    info_post "$payload" \
+        '{"channel":"post","data":{"id":ID,"response":{"type":"info","payload":{"type":"x","data":{"ok":true}}}}}' > rpc.jsonl
+    expect_process "T4.36: a hypercore_info read posts the SDK's request ($name)" 0 \
+        ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+true
+STDOUT
+STDERR
+done 5<<'READS'
+meta|Info.meta("")|{"type":"meta","dex":""}
+spotMeta|Info.spotMeta()|{"type":"spotMeta"}
+allMids|Info.allMids("")|{"type":"allMids","dex":""}
+l2Book|Info.l2Book("BTC", nil, nil)|{"type":"l2Book","coin":"BTC"}
+candleSnapshot|Info.candleSnapshot({ "BTC", "1h", 1700000000000, 1700003600000 })|{"type":"candleSnapshot","req":{"coin":"BTC","interval":"1h","startTime":1700000000000,"endTime":1700003600000}}
+clearinghouseState|Info.clearinghouseState("0x0000000000000000000000000000000000000001", "")|{"type":"clearinghouseState","user":"0x0000000000000000000000000000000000000001","dex":""}
+spotClearinghouseState|Info.spotClearinghouseState("0x0000000000000000000000000000000000000001")|{"type":"spotClearinghouseState","user":"0x0000000000000000000000000000000000000001"}
+openOrders|Info.openOrders("0x0000000000000000000000000000000000000001", "")|{"type":"openOrders","user":"0x0000000000000000000000000000000000000001","dex":""}
+userFills|Info.userFills("0x0000000000000000000000000000000000000001", nil)|{"type":"userFills","user":"0x0000000000000000000000000000000000000001"}
+orderStatus|Info.orderStatus("0x0000000000000000000000000000000000000001", 123456789012)|{"type":"orderStatus","user":"0x0000000000000000000000000000000000000001","oid":123456789012}
+orderStatusByCloid|Info.orderStatusByCloid("0x0000000000000000000000000000000000000001", "0x00112233445566778899aabbccddeeff")|{"type":"orderStatus","user":"0x0000000000000000000000000000000000000001","oid":"0x00112233445566778899aabbccddeeff"}
+userFunding|Info.userFunding("0x0000000000000000000000000000000000000001", 1700000000000, 1700003600000)|{"type":"userFunding","user":"0x0000000000000000000000000000000000000001","startTime":1700000000000,"endTime":1700003600000}
+userRateLimit|Info.userRateLimit("0x0000000000000000000000000000000000000001")|{"type":"userRateLimit","user":"0x0000000000000000000000000000000000000001"}
+READS
