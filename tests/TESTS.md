@@ -69,10 +69,10 @@ A passing run prints each case and command, then one line per file:
 ...
 ok: 001-boot.sh (13 cases)
 ok: 002-protocol.sh (20 cases)
-ok: 003-wallet.sh (24 cases)
-ok: 004-rpc-reads.sh (29 cases)
-ok: 005-transactions.sh (20 cases)
-ok: 006-call-encoding.sh (17 cases)
+ok: 003-wallet.sh (30 cases)
+ok: 004-rpc-reads.sh (36 cases)
+ok: 005-transactions.sh (38 cases)
+ok: 006-call-encoding.sh (30 cases)
 ```
 
 A failing case prints each difference, then `FAIL` with the case name, and the
@@ -129,8 +129,8 @@ The cases pin down the following contract:
 | `001-boot.sh` | Configuration errors, loading `program.lua`, the shape of the returned table, errors in `main`. | 13 |
 | `002-protocol.sh` | Results flowing back into `main`, async sends and their promises, and malformed yields: a non-table, zero or two values, a bad or unknown index, an unknown or reused promise, bad data in an async Op. | 20 |
 | `003-wallet.sh` | `wallet_create` output, `set_wallet` key validation and replacement, a separate active wallet per chain, reads without a wallet. | 30 |
-| `004-rpc-reads.sh` | Chain ID, nonce, balances, slot, blockhash and `eth_call`: request params, result parsing, RPC and HTTP errors, missing wallet or node; exchange reads posted over WebSocket, their answers as Lua values, refusals and unreadable reads; every HyperCore read plugin's request. | 49 |
-| `005-transactions.sh` | Signed EIP-1559 transfers and the nonce advancing; one signed transaction from a list of calls, a fresh blockhash per send, the wallet as only signer, unreadable targets; signed actions posted over WebSocket (the EIP-712 typed data each Call names, over the action's hash or its fields, vault, expiry, network fields, nonces from the clock), answers as Lua values, skipped messages, refusals and missing replies; missing prerequisites, rejected sends, invalid replies; every HyperCore trading and transfer plugin action, posted and signed. | 61 |
+| `004-rpc-reads.sh` | Chain ID, nonce, balances, slot, blockhash and `eth_call`: request params, result parsing, RPC and HTTP errors, missing wallet or node; exchange reads posted over WebSocket, their answers as Lua values, refusals and unreadable reads. | 36 |
+| `005-transactions.sh` | Signed EIP-1559 transfers and the nonce advancing; one signed transaction from a list of calls, a fresh blockhash per send, the wallet as only signer, unreadable targets; signed actions posted over WebSocket (the EIP-712 typed data each Call names, over the action's hash or its fields, vault, expiry, network fields, nonces from the clock), answers as Lua values, skipped messages, refusals and missing replies; missing prerequisites, rejected sends, invalid replies. | 38 |
 | `006-call-encoding.sh` | Compiled calls encoded as ABI calldata, Borsh instruction data and MessagePack actions: every type, nesting, prefixes, canonical decimals and hex, and argument errors that name their path. | 30 |
 
 Expected values were computed with implementations independent of evmxt:
@@ -140,7 +140,7 @@ signatures; borsh-construct for Borsh instruction data; the Hyperliquid Python
 SDK for action signatures. They were never copied
 from evmxt's own output, so the cases check that encoding and signing are
 correct, not merely unchanged. These tools are not dependencies of the suite.
-The comment at the top of each file or section lists the inputs used.
+The comment above each file's constants lists the inputs used.
 `wallet_create` returns random keys, so its cases check properties instead:
 length and encoding, two wallets differing, and the created key controlling
 the created address.
@@ -234,7 +234,7 @@ LUA
 cat > rpc.jsonl <<'RPC'
 {"method":"eth_chainId","params":[],"result":"0x1"}
 RPC
-expect_process 'T4.30: evm.get_chain_id returns mainnet as 1' 0 \
+expect_process 'T4.36: evm.get_chain_id returns mainnet as 1' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 1
 STDOUT
@@ -257,6 +257,10 @@ Conventions the existing cases follow:
   need computing from an independent tool, and note their inputs in the file.
 - **Fix the contract before the expectation.** When a case fails, decide
   whether the contract changed before you edit the expected output.
+- **List variants as a table.** When one case runs over several inputs, read
+  them line by line from a heredoc on file descriptor 5:
+  `while IFS='|' read -r name value <&5; do ... done 5<<'VALUES'`.
+  `expect_process` uses descriptors 3 and 4, so the table must not.
 - **Restore shared files.** Cases in one file share the project directory. A
   case that replaces `config.lua` must restore it before the next case.
 

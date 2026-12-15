@@ -8,6 +8,9 @@
 # fails them, unless they list the requests they expect.
 
 : > no-rpc.jsonl
+# The key and address 004-rpc-reads.sh uses.
+KEY=0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318
+ADDRESS=0x2c7536e3605d9c16a7a3d7b1898e529396a65c23
 
 cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
@@ -123,18 +126,12 @@ STDOUT
 (lua) error: failed after an operation
 STDERR
 
-# Async sends ----------------------------------------------------------------
 # async_send_op yields { async = <Op> } and receives a promise at once;
 # resolve_op yields the promise and receives the Op's result. The kernel runs
 # Ops one at a time, in send order, while main keeps going; a failed Op stops
 # the program at main's next send or resolve, or once main returns. Bad Op
 # data stops it at once, when the Op is sent; an all-zero key is well formed
-# but not a valid key, so it fails only when the Op runs. KEY and ADDRESS are
-# the pair 004-rpc-reads.sh uses.
-
-KEY=0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318
-ADDRESS=0x2c7536e3605d9c16a7a3d7b1898e529396a65c23
-
+# but not a valid key, so it fails only when the Op runs.
 cat > program.lua <<'LUA'
 local ops = require("lua-lib.ops")
 local Op = ops.Op

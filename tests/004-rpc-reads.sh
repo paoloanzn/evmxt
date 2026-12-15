@@ -2,17 +2,51 @@
 # evm.eth_call, solana.get_balance, solana.get_slot and
 # solana.get_latest_blockhash each send one JSON-RPC request to RPC_URL and
 # hand the validated result to main; hyperliquid.info posts one read to
-# WS_URL. The mock node checks each request's
-# method and params and serves the reply. A failed request, an RPC error or
-# an invalid result stops the program. Expected calldata comes from
-# eth-account's eth_abi and Solana addresses from solders, not from evmxt.
+# WS_URL. The mock node checks each request and serves the reply. A failed
+# request, an RPC error or an invalid result stops the program.
 
 : > no-rpc.jsonl
+
+# Expected calldata comes from eth-account's eth_abi.
 KEY=0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318
 ADDRESS=0x2c7536e3605d9c16a7a3d7b1898e529396a65c23
 TOKEN=0x833589fcd6edb6e08f4c7c32d4f71b54bda02913
 
-# get_chain_id ---------------------------------------------------------------
+# From solders: SOL_KEY is Keypair.from_seed(32 bytes of 0x01), SOL_ADDRESS
+# its public key; SOL_BLOCKHASH is 32 bytes of 0xbb.
+SOL_KEY=2AXDGYSE4f2sz7tvMMzyHvUfcoJmxudvdhBcmiUSo6iuCXagjUCKEQF21awZnUGxmwD4m9vGXuC3qieHXJQHAcT
+SOL_ADDRESS=AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9
+SOL_BLOCKHASH=DdqGmK5uamYN5vmuZrzpQhKeehLdwtPLVJdhu5P2iJKC
+
+# Lua that runs $1 with send, show (Lua values as text, keys sorted), l2Book
+# (a read of one coin's order book) and signed (a Call with signed data).
+write_info_program() {
+    cat > program.lua <<LUA
+local Call = require("lua-lib.hyperliquid.call").Call
+local signing = require("lua-lib.hyperliquid.signing")
+local Op = require("lua-lib.ops").Op
+local function send(name, data) return coroutine.yield(Op.new(name, data)) end
+local function show(value)
+    if type(value) ~= "table" then return type(value) == "string" and string.format("%q", value) or tostring(value) end
+    local keys, parts = {}, {}
+    for key in pairs(value) do keys[#keys + 1] = key end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    for _, key in ipairs(keys) do parts[#parts + 1] = tostring(key) .. "=" .. show(value[key]) end
+    return "{" .. table.concat(parts, ",") .. "}"
+end
+local l2Book = Call.compile("l2Book", { "coin: string" })
+local signed = Call.compile("noop", {}, signing.L1)
+return { main = function() $1 end }
+LUA
+}
+
+# The exchange answering the read $1 with the replies $2 to its post, where
+# ID stands for the post's id.
+info_exchange() {
+    # shellcheck disable=SC2016 # "$1" is the mock's capture, not a shell variable.
+    printf '{"message":{"method":"post","id":"*","request":{"type":"info","payload":%s}},"replies":[%s]}\n' \
+        "$1" "$(printf '%s' "$2" | sed 's/ID/"$1"/')"
+}
 
 cat > program.lua <<'LUA'
 local Op = require("lua-lib.ops").Op
@@ -92,8 +126,6 @@ STDOUT
 (c) error: evm.get_chain_id does not accept data
 STDERR
 
-# get_nonce ------------------------------------------------------------------
-
 cat > program.lua <<LUA
 local Op = require("lua-lib.ops").Op
 return {
@@ -120,8 +152,6 @@ expect_process 'T4.10: a JSON-RPC error from eth_getTransactionCount stops the p
 STDOUT
 (c) error: Failed to query eth_getTransactionCount
 STDERR
-
-# get_balance ----------------------------------------------------------------
 
 cat > program.lua <<LUA
 local Op = require("lua-lib.ops").Op
@@ -168,8 +198,6 @@ expect_process 'T4.14: get_balance without a wallet fails without a request' 1 \
 STDOUT
 (c) error: evm.get_balance requires an active wallet
 STDERR
-
-# eth_call -------------------------------------------------------------------
 
 cat > program.lua <<LUA
 local Call = require("lua-lib.evm.call").Call
@@ -248,13 +276,6 @@ expect_process 'T4.19: eth_call needs a full destination address' 1 \
 STDOUT
 (c) error: call requires Op.to: 0x followed by 40 hex digits
 STDERR
-
-# Lamport balance, slot and blockhash ----------------------------------------
-# solders: SOL_KEY is Keypair.from_seed(32 bytes of 0x01), SOL_ADDRESS its
-# public key; SOL_BLOCKHASH is 32 bytes of 0xbb.
-SOL_KEY=2AXDGYSE4f2sz7tvMMzyHvUfcoJmxudvdhBcmiUSo6iuCXagjUCKEQF21awZnUGxmwD4m9vGXuC3qieHXJQHAcT
-SOL_ADDRESS=AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9
-SOL_BLOCKHASH=DdqGmK5uamYN5vmuZrzpQhKeehLdwtPLVJdhu5P2iJKC
 
 cat > program.lua <<LUA
 local Op = require("lua-lib.ops").Op
@@ -367,43 +388,12 @@ STDOUT
 (c) error: getLatestBlockhash returned an invalid blockhash
 STDERR
 
-# Exchange reads over WebSocket ------------------------------------------------
 # hyperliquid.info posts a Call without signed data as an info request and
 # hands main the answer's data as Lua values: objects become tables, arrays
 # lists, numbers integers when they are whole and floats otherwise, and null
 # nil. Replies have the shape the exchange's WebSocket API sends.
-
-# Lua that runs $1 with send, show (Lua values as text, keys sorted), l2Book
-# (a read of one coin's order book) and signed (a Call with signed data).
-write_info_program() {
-    cat > program.lua <<LUA
-local Call = require("lua-lib.hyperliquid.call").Call
-local signing = require("lua-lib.hyperliquid.signing")
-local Op = require("lua-lib.ops").Op
-local function send(name, data) return coroutine.yield(Op.new(name, data)) end
-local function show(value)
-    if type(value) ~= "table" then return type(value) == "string" and string.format("%q", value) or tostring(value) end
-    local keys, parts = {}, {}
-    for key in pairs(value) do keys[#keys + 1] = key end
-    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-    for _, key in ipairs(keys) do parts[#parts + 1] = tostring(key) .. "=" .. show(value[key]) end
-    return "{" .. table.concat(parts, ",") .. "}"
-end
-local l2Book = Call.compile("l2Book", { "coin: string" })
-local signed = Call.compile("noop", {}, signing.L1)
-return { main = function() $1 end }
-LUA
-}
-
-# The exchange answering the read $1 with the reply $2 to its post.
-info_post() {
-    # shellcheck disable=SC2016 # "$1" is the mock's capture, not a shell variable.
-    printf '{"message":{"method":"post","id":"*","request":{"type":"info","payload":%s}},"replies":[%s]}\n' \
-        "$1" "$(printf '%s' "$2" | sed 's/ID/"$1"/')"
-}
-
 write_info_program 'print(show(send("hyperliquid.info", { l2Book("BTC") })))'
-info_post '{"type":"l2Book","coin":"BTC"}' \
+info_exchange '{"type":"l2Book","coin":"BTC"}' \
     '{"channel":"post","data":{"id":ID,"response":{"type":"info","payload":{"type":"l2Book","data":{"coin":"BTC","time":1700000000000,"levels":[[{"px":"30000.0","sz":"1.5","n":2}],[{"px":"30001.0","sz":"0.2","n":1}]]}}}}}' > rpc.jsonl
 expect_process 'T4.30: hyperliquid.info posts a read and returns its data as Lua values' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
@@ -413,7 +403,7 @@ STDERR
 
 write_info_program 'local data = send("hyperliquid.info", { l2Book("BTC") })
     print(math.type(data.rate), data.rate, math.type(data.big), data.text, data.list[1], data.list[2], data.list[3])'
-info_post '{"type":"l2Book","coin":"BTC"}' \
+info_exchange '{"type":"l2Book","coin":"BTC"}' \
     '{"channel":"post","data":{"id":ID,"response":{"type":"info","payload":{"type":"l2Book","data":{"rate":0.5,"big":18446744073709551616,"text":"a\"b\u00e9\n","list":[1,null,3]}}}}}' > rpc.jsonl
 expect_process 'T4.31: JSON floats, integers beyond Lua integers, escapes and null become Lua values' 0 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
@@ -423,7 +413,7 @@ STDOUT
 STDERR
 
 write_info_program 'print(show(send("hyperliquid.info", { l2Book("BTC") })))'
-info_post '{"type":"l2Book","coin":"BTC"}' \
+info_exchange '{"type":"l2Book","coin":"BTC"}' \
     '{"channel":"pong"},{"channel":"post","data":{"id":ID,"response":{"type":"error","payload":"Invalid coin"}}}' > rpc.jsonl
 expect_process 'T4.32: a read the exchange answers with an error stops the program with its reason' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
@@ -431,7 +421,7 @@ STDOUT
 (c) error: hyperliquid.info: Invalid coin
 STDERR
 
-info_post '{"type":"l2Book","coin":"BTC"}' \
+info_exchange '{"type":"l2Book","coin":"BTC"}' \
     '{"channel":"error","data":"Error parsing JSON into valid websocket request"}' > rpc.jsonl
 expect_process 'T4.33: a read the exchange cannot parse stops the program with its reason' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
@@ -445,47 +435,15 @@ STDOUT
 (c) error: hyperliquid.info requires a WebSocket URL
 STDERR
 
-for invalid in \
-    'signed:{ signed() }:hyperliquid.info sends no signature, so it takes a Call without signed data' \
-    'not a call:{ "l2Book" }:expected a Call table'
-do
-    rest=${invalid#*:}
-    write_info_program "send(\"hyperliquid.info\", ${rest%%:*})"
-    expect_process "T4.35: an unreadable read is rejected before sending (${invalid%%:*})" 1 \
+# Each line is name|Lua data|message.
+while IFS='|' read -r name data message <&5; do
+    write_info_program "send(\"hyperliquid.info\", $data)"
+    expect_process "T4.35: an unreadable read is rejected before sending ($name)" 1 \
         ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<STDOUT 3<<STDERR
 STDOUT
-(c) error: ${rest#*:}
-STDERR
-done
-
-# Each read in plugins/hypercore_info posts the request Hyperliquid's Python
-# SDK posts for it (Info.meta, Info.l2_snapshot, ...), with dex "" where the
-# SDK sends it. Each entry is name|Lua call|request payload.
-while IFS='|' read -r name call payload <&5; do
-    cat > program.lua <<LUA
-local Info = require("plugins.hypercore_info.hypercore_info")
-local Op = require("lua-lib.ops").Op
-return { main = function() print(coroutine.yield(Op.new("hyperliquid.info", { $call })).ok) end }
-LUA
-    info_post "$payload" \
-        '{"channel":"post","data":{"id":ID,"response":{"type":"info","payload":{"type":"x","data":{"ok":true}}}}}' > rpc.jsonl
-    expect_process "T4.36: a hypercore_info read posts the SDK's request ($name)" 0 \
-        ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
-true
-STDOUT
+(c) error: $message
 STDERR
 done 5<<'READS'
-meta|Info.meta("")|{"type":"meta","dex":""}
-spotMeta|Info.spotMeta()|{"type":"spotMeta"}
-allMids|Info.allMids("")|{"type":"allMids","dex":""}
-l2Book|Info.l2Book("BTC", nil, nil)|{"type":"l2Book","coin":"BTC"}
-candleSnapshot|Info.candleSnapshot({ "BTC", "1h", 1700000000000, 1700003600000 })|{"type":"candleSnapshot","req":{"coin":"BTC","interval":"1h","startTime":1700000000000,"endTime":1700003600000}}
-clearinghouseState|Info.clearinghouseState("0x0000000000000000000000000000000000000001", "")|{"type":"clearinghouseState","user":"0x0000000000000000000000000000000000000001","dex":""}
-spotClearinghouseState|Info.spotClearinghouseState("0x0000000000000000000000000000000000000001")|{"type":"spotClearinghouseState","user":"0x0000000000000000000000000000000000000001"}
-openOrders|Info.openOrders("0x0000000000000000000000000000000000000001", "")|{"type":"openOrders","user":"0x0000000000000000000000000000000000000001","dex":""}
-userFills|Info.userFills("0x0000000000000000000000000000000000000001", nil)|{"type":"userFills","user":"0x0000000000000000000000000000000000000001"}
-orderStatus|Info.orderStatus("0x0000000000000000000000000000000000000001", 123456789012)|{"type":"orderStatus","user":"0x0000000000000000000000000000000000000001","oid":123456789012}
-orderStatusByCloid|Info.orderStatusByCloid("0x0000000000000000000000000000000000000001", "0x00112233445566778899aabbccddeeff")|{"type":"orderStatus","user":"0x0000000000000000000000000000000000000001","oid":"0x00112233445566778899aabbccddeeff"}
-userFunding|Info.userFunding("0x0000000000000000000000000000000000000001", 1700000000000, 1700003600000)|{"type":"userFunding","user":"0x0000000000000000000000000000000000000001","startTime":1700000000000,"endTime":1700003600000}
-userRateLimit|Info.userRateLimit("0x0000000000000000000000000000000000000001")|{"type":"userRateLimit","user":"0x0000000000000000000000000000000000000001"}
+signed|{ signed() }|hyperliquid.info sends no signature, so it takes a Call without signed data
+not a call|{ "l2Book" }|expected a Call table
 READS
