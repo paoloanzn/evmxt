@@ -187,6 +187,10 @@ pub fn pushInteger(l: Lua, value: Integer) void {
     c.lua_pushinteger(l.L, value);
 }
 
+pub fn pushNumber(l: Lua, value: f64) void {
+    c.lua_pushnumber(l.L, value);
+}
+
 /// Lua copies the bytes, so `bytes` may be scratch memory.
 pub fn pushString(l: Lua, bytes: []const u8) void {
     _ = c.lua_pushlstring(l.L, bytes.ptr, bytes.len);
@@ -199,6 +203,12 @@ pub fn createTable(l: Lua, narr: c_int, nrec: c_int) void {
 /// t[name] = top value, popping it, where t is at `index`.
 pub fn setField(l: Lua, index: c_int, name: [:0]const u8) void {
     c.lua_setfield(l.L, index, name);
+}
+
+/// t[k] = v, popping the key k and the value v on top of it, without
+/// metamethods, where t is at `index`.
+pub fn rawSet(l: Lua, index: c_int) void {
+    c.lua_rawset(l.L, index);
 }
 
 /// t[i] = top value, popping it, without metamethods, where t is at `index`.
@@ -223,6 +233,11 @@ pub fn pushRef(l: Lua, reference: c_int) void {
 }
 
 // Functions called from Lua. These raise the standard Lua errors.
+
+/// luaL_checkstack: make room for `n` more values, or raise an error.
+pub fn growStack(l: Lua, n: c_int) void {
+    c.luaL_checkstack(l.L, n, "too many nested values");
+}
 
 /// luaL_checkstring: argument `arg` as a string (numbers are converted).
 pub fn checkString(l: Lua, arg: c_int) [:0]const u8 {

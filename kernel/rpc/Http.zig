@@ -33,7 +33,7 @@ pub fn init(h: *Http, gpa: std.mem.Allocator, static: Static, io: std.Io, url: [
     const uri = h.uri orelse return;
     var host: [std.Io.net.HostName.max_len]u8 = undefined;
     const host_name = std.Io.net.HostName.fromUri(uri, &host) catch return;
-    if (noProxy(environ.get("no_proxy") orelse environ.get("NO_PROXY") orelse "", host_name.bytes)) return;
+    if (rpc.noProxy(environ.get("no_proxy") orelse environ.get("NO_PROXY") orelse "", host_name.bytes)) return;
     // Without a proxy the request goes direct, as curl does on a bad proxy variable.
     h.http.initDefaultProxies(static.allocator(), environ) catch {};
     h.http.https_proxy = null;
@@ -83,28 +83,7 @@ fn parseUrl(static: std.mem.Allocator, url: []const u8) ?std.Uri {
     return std.Uri.parse(full) catch null;
 }
 
-/// NO_PROXY: "*" or a comma-separated list of hosts and domain suffixes.
-fn noProxy(list: []const u8, host: []const u8) bool {
-    var entries = std.mem.tokenizeAny(u8, list, ", ");
-    while (entries.next()) |entry| {
-        if (std.mem.eql(u8, entry, "*")) return true;
-        const domain = std.mem.trimStart(u8, entry, ".");
-        if (std.ascii.eqlIgnoreCase(host, domain)) return true;
-        if (host.len > domain.len and host[host.len - domain.len - 1] == '.' and
-            std.ascii.eqlIgnoreCase(host[host.len - domain.len ..], domain)) return true;
-    }
-    return false;
-}
-
 const testing = std.testing;
-
-test "noProxy: hosts and domain suffixes" {
-    try testing.expect(noProxy("*", "node.example"));
-    try testing.expect(noProxy("localhost, .example.com", "rpc.example.com"));
-    try testing.expect(noProxy("example.com", "EXAMPLE.com"));
-    try testing.expect(!noProxy("example.com", "badexample.com"));
-    try testing.expect(!noProxy("", "127.0.0.1"));
-}
 
 test "parseUrl: no scheme means http" {
     var bytes: [256]u8 = undefined;
