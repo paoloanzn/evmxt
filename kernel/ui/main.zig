@@ -70,6 +70,8 @@ const font_scratch_size = 512 * 1024;
 /// - `fn scale(*Backend) f32`: physical pixels per logical one, read
 ///   before the first window opens (default 1);
 /// - `fn deinit(*Backend) void`;
+/// - `fn attach(*Backend, *feed.Registry) void`, called after `init`, for a
+///   Backend that reads feeds itself, as Headless prints them;
 /// - `static_size: usize`, the most Static `init` takes (default 0).
 pub fn Thread(comptime Backend: type) type {
     comptime checkBackend(Backend);
@@ -121,6 +123,7 @@ pub fn Thread(comptime Backend: type) type {
                 .input = &(try static.alloc(Input, 1))[0],
             };
             try t.backend.init(static, io, config);
+            if (@hasDecl(Backend, "attach")) t.backend.attach(feeds);
         }
 
         pub fn deinit(t: *Self) void {
@@ -296,6 +299,7 @@ fn checkBackend(comptime T: type) void {
     expectFn(T, "present", fn (*T, T.Surface, *const DrawList, *const View.Frame) void, true);
     expectFn(T, "scale", fn (*T) f32, false);
     expectFn(T, "deinit", fn (*T) void, false);
+    expectFn(T, "attach", fn (*T, *feed.Registry) void, false);
 }
 
 fn expectFn(comptime T: type, comptime decl: []const u8, comptime F: type, comptime required: bool) void {

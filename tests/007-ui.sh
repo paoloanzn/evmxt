@@ -441,3 +441,79 @@ expect_process 'T7.10: a script line that names no window or widget is reported 
 closed at	1
 STDOUT
 STDERR
+
+# Feeds: hyperliquid.subscribe sends the plugin's request as a subscription
+# on a second connection, the stream, and returns a feed that the kernel
+# keeps up to date. A book or chart widget draws it; the headless backend
+# prints its best levels or its last candle, once every feed on screen has
+# data and has stopped changing.
+
+cat > ui/feed.lua <<'LUA'
+local v = require("lua-lib.ui.view")
+local ops = require("lua-lib.ops")
+local Info = require("plugins.hypercore_info.hypercore_info")
+local layout = v.compile(v.column {
+    v.text { value = "name" },
+    v.when("book", v.book { feed = "book", depth = 10 }),
+    v.when("chart", v.chart { feed = "chart", height = 200 }),
+})
+local requests = { book = function(p) return Info.l2Book(p.coin, nil, nil) end,
+    chart = function(p) return Info.candle(p.coin, p.interval) end }
+return {
+    title = "Feed",
+    init = function(props)
+        local handle = ops.send_op(ops.Op.new("hyperliquid.subscribe", { requests[props.kind](props) }))
+        return { name = props.kind .. " " .. props.coin, [props.kind] = handle }
+    end,
+    update = function(state) return state end,
+    view = function(state) return layout(state) end,
+}
+LUA
+: > ui.script
+cat > program.lua <<'LUA'
+return { main = function()
+    require("lua-lib.ui.window").open("ui/feed.lua", { kind = "book", coin = "BTC" })
+end }
+LUA
+cat > rpc.jsonl <<'RPC'
+{"message":{"method":"subscribe","subscription":{"type":"l2Book","coin":"BTC"}},"replies":[{"channel":"subscriptionResponse","data":{"method":"subscribe","subscription":{"type":"l2Book","coin":"BTC"}}},{"channel":"l2Book","data":{"coin":"BTC","time":1700000000000,"levels":[[{"px":"30000.0","sz":"1.5","n":2},{"px":"29999.5","sz":"3","n":4}],[{"px":"30001.0","sz":"0.2","n":1}]]}}]}
+RPC
+expect_process 'T7.11: a book feed holds the levels of the latest l2Book message' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+[Feed]
+  column
+    text "book BTC"
+    book feed 1: 2 bids from 30000 x 1.5, 1 asks from 30001 x 0.2
+STDOUT
+STDERR
+
+cat > program.lua <<'LUA'
+return { main = function()
+    require("lua-lib.ui.window").open("ui/feed.lua", { kind = "chart", coin = "ETH", interval = "1m" })
+end }
+LUA
+cat > rpc.jsonl <<'RPC'
+{"message":{"method":"subscribe","subscription":{"type":"candle","coin":"ETH","interval":"1m"}},"replies":[{"channel":"subscriptionResponse","data":{"method":"subscribe","subscription":{"type":"candle","coin":"ETH","interval":"1m"}}}]}
+{"message":{"method":"post","id":0,"request":{"type":"info","payload":{"type":"candleSnapshot","req":{"coin":"ETH","interval":"1m","startTime":"*","endTime":"*"}}}},"replies":[{"channel":"post","data":{"id":0,"response":{"type":"info","payload":{"type":"candleSnapshot","data":[{"t":1700000000000,"T":1700000059999,"s":"ETH","i":"1m","o":"2000","c":"2001","h":"2002","l":"1999","v":"10","n":5},{"t":1700000060000,"T":1700000119999,"s":"ETH","i":"1m","o":"2001","c":"2003","h":"2004","l":"2000","v":"4","n":2}]}}}},{"channel":"candle","data":{"t":1700000060000,"T":1700000119999,"s":"ETH","i":"1m","o":"2001","c":"2005.5","h":"2006","l":"2000","v":"6","n":3}}]}
+RPC
+expect_process 'T7.12: a candle feed starts with its history, and later candles update it' 0 \
+    ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+[Feed]
+  column
+    text "chart ETH"
+    chart feed 1: 2 candles from 1700000000000, last 1700000060000 closed at 2005.5
+STDOUT
+STDERR
+
+cat > program.lua <<'LUA'
+local ops = require("lua-lib.ops")
+local Info = require("plugins.hypercore_info.hypercore_info")
+return { main = function()
+    ops.send_op(ops.Op.new("hyperliquid.subscribe", { Info.allMids(nil) }))
+end }
+LUA
+expect_process 'T7.13: only l2Book and candle stream' 1 \
+    ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+stx: error: hyperliquid.subscribe streams l2Book and candle, not allMids
+STDERR

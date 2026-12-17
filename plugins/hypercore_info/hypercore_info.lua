@@ -15,6 +15,15 @@
     local best_bid = book.levels[1][1].px
 
     https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint
+
+    l2Book and candle also stream: hyperliquid.subscribe sends one as a
+    subscription and returns a feed, which a window's book or chart widget
+    draws as it changes (see lua-lib/ui/view.lua). A candle feed starts with
+    about 4000 candles of history, which the kernel reads with
+    candleSnapshot for the same coin and interval.
+
+    local book = send_op(Op.new("hyperliquid.subscribe", { Info.l2Book("BTC", nil, nil) }))
+    local candles = send_op(Op.new("hyperliquid.subscribe", { Info.candle("BTC", "1m") }))
 ]]--
 
 local Call = require("lua-lib.hyperliquid.call").Call
@@ -28,6 +37,10 @@ M.allMids = Call.compile("allMids", { "dex: string?" })
 
 -- nSigFigs (2 to 5) aggregates levels; mantissa (1, 2 or 5) only with 5.
 M.l2Book = Call.compile("l2Book", { "coin: string", "nSigFigs: uint?", "mantissa: uint?" })
+
+-- A candle stream, for hyperliquid.subscribe: interval is "1m", "3m",
+-- "5m", "15m", "30m", "1h", "2h", "4h", "8h", "12h", "1d", "3d", "1w" or "1M".
+M.candle = Call.compile("candle", { "coin: string", "interval: string" })
 
 -- req is { coin, interval such as "1m" or "1h", startTime, endTime }.
 M.candleSnapshot = Call.compile("candleSnapshot", {

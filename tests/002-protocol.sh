@@ -93,7 +93,7 @@ stx: error: Op.index must be an integer
 STDERR
 
 cat > program.lua <<'LUA'
-return { main = function() coroutine.yield({ index = 18 }) print("unreachable") end }
+return { main = function() coroutine.yield({ index = 19 }) print("unreachable") end }
 LUA
 expect_process 'T2.7: the index after the last operation is unknown' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
@@ -279,7 +279,7 @@ stx: error: async value must be a table
 STDERR
 
 cat > program.lua <<'LUA'
-return { main = function() coroutine.yield({ async = { index = 18 } }) print("unreachable") end }
+return { main = function() coroutine.yield({ async = { index = 19 } }) print("unreachable") end }
 LUA
 expect_process 'T2.19: an async Op with an unknown index is rejected when sent' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'

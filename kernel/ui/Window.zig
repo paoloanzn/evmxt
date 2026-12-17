@@ -669,6 +669,24 @@ fn decimalsFor(price: f64) usize {
     return 6;
 }
 
+/// Enough decimals to tell a book's neighbouring levels apart, from the
+/// smallest gap between them, such as 1 for levels 0.5 apart.
+fn bookDecimals(bids: []const feed.Level, asks: []const feed.Level) usize {
+    var gap = std.math.inf(f64);
+    for ([_][]const feed.Level{ bids, asks }) |side| {
+        if (side.len < 2) continue;
+        for (1..@min(side.len, 32)) |i| {
+            const step = @abs(side[i].price - side[i - 1].price);
+            if (step > 0) gap = @min(gap, step);
+        }
+    }
+    if (std.math.isInf(gap)) return decimalsFor(if (bids.len > 0) bids[0].price else asks[0].price);
+    var decimals: usize = 0;
+    var scaled = gap;
+    while (decimals < 8 and @abs(scaled - @round(scaled)) > 1e-6 * @max(1, scaled)) : (decimals += 1) scaled *= 10;
+    return decimals;
+}
+
 fn drawBook(ctx: Context, item: *const View.Item, r: Rect, d: *DrawList) void {
     const font = ctx.font;
     const row_h = rowHeight(font);
@@ -685,7 +703,7 @@ fn drawBook(ctx: Context, item: *const View.Item, r: Rect, d: *DrawList) void {
     var largest: f64 = 0;
     for (asks) |l| largest = @max(largest, l.size);
     for (bids) |l| largest = @max(largest, l.size);
-    const decimals = decimalsFor(if (bids.len > 0) bids[0].price else asks[0].price);
+    const decimals = bookDecimals(bids, asks);
     const right = r.x + r.w - 8;
     _ = d.text(r.x + 8, r.y + 3, "Price", theme.dim);
     d.textRight(right, r.y + 3, "Size", theme.dim);
@@ -750,10 +768,14 @@ fn drawChart(ctx: Context, item: *const View.Item, r: Rect, d: *DrawList) void {
     }.of;
     const decimals = decimalsFor(high);
     var buffer: [64]u8 = undefined;
+    const last = series.at(series.count - 1).close;
+    const last_y = y(plot, high, scale, last);
     for (0..5) |n| {
         const price = low + (high - low) * @as(f64, @floatFromInt(n)) / 4;
         const line_y = y(plot, high, scale, price);
         d.fill(.{ .x = plot.x, .y = line_y, .w = plot.w, .h = 1 }, theme.border);
+        // The last price's tag covers the labels next to it.
+        if (@abs(line_y - last_y) < ctx.font.line_height) continue;
         _ = d.text(plot.x + plot.w + 8, line_y - ctx.font.line_height / 2, std.fmt.bufPrint(&buffer, "{d:.[1]}", .{ price, decimals }) catch "", theme.dim);
     }
     const slot_w = plot.w / @as(f32, @floatFromInt(columns));
@@ -777,8 +799,6 @@ fn drawChart(ctx: Context, item: *const View.Item, r: Rect, d: *DrawList) void {
         d.fill(.{ .x = x + slot_w / 2 - 0.5, .y = y(plot, high, scale, c_high), .w = 1, .h = y(plot, high, scale, c_low) - y(plot, high, scale, c_high) }, color);
         d.fill(.{ .x = x + 1, .y = body_top, .w = @max(1, slot_w - 2), .h = @max(1, body_bottom - body_top) }, color);
     }
-    const last = series.at(series.count - 1).close;
-    const last_y = y(plot, high, scale, last);
     d.fill(.{ .x = plot.x, .y = last_y, .w = plot.w, .h = 1 }, theme.accent);
     d.fill(.{ .x = plot.x + plot.w + 4, .y = last_y - 9, .w = axis_w - 4, .h = 18 }, theme.accent);
     _ = d.text(plot.x + plot.w + 8, last_y - ctx.font.line_height / 2, std.fmt.bufPrint(&buffer, "{d:.[1]}", .{ last, decimals }) catch "", theme.text);
@@ -909,4 +929,13 @@ test "Window: a published Frame reaches the UI thread once" {
     w.publish();
     w.publish();
     try std.testing.expectEqual(3, w.latest().serial);
+}
+
+test "bookDecimals: enough to tell neighbouring levels apart" {
+    const half: []const feed.Level = &.{ .{ .price = 30000.5, .size = 1 }, .{ .price = 30000, .size = 1 } };
+    try std.testing.expectEqual(1, bookDecimals(half, &.{}));
+    const quarter: []const feed.Level = &.{ .{ .price = 2.25, .size = 1 }, .{ .price = 2.5, .size = 1 } };
+    try std.testing.expectEqual(2, bookDecimals(&.{}, quarter));
+    const whole: []const feed.Level = &.{ .{ .price = 101, .size = 1 }, .{ .price = 100, .size = 1 } };
+    try std.testing.expectEqual(0, bookDecimals(whole, &.{}));
 }
