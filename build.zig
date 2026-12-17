@@ -22,12 +22,12 @@ pub fn build(b: *std.Build) void {
 
     const c = cModule(b, target, optimize, lua_src, secp256k1_dep);
 
-    // The kernel: evmxt itself. Extensions load into it and call its Lua, so
+    // The kernel: stx itself. Extensions load into it and call its Lua, so
     // it exports the Lua API.
     const kernel = kernelModule(b, target, optimize, c);
     kernel.linkLibrary(lua);
     kernel.linkLibrary(secp256k1);
-    const exe = b.addExecutable(.{ .name = "evmxt", .root_module = kernel });
+    const exe = b.addExecutable(.{ .name = "stx", .root_module = kernel });
     exe.rdynamic = true;
     b.installArtifact(exe);
 
@@ -45,7 +45,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&update_protocol.step);
 
     // lua-lib/extensions/extensions.so, beside the Lua that loads it. It uses
-    // the kernel's code but leaves Lua's symbols for evmxt to provide.
+    // the kernel's code but leaves Lua's symbols for stx to provide.
     const extensions = extensionsModule(b, target, optimize, c, secp256k1);
     const library = b.addLibrary(.{ .name = "extensions", .linkage = .dynamic, .root_module = extensions });
     library.linker_allow_shlib_undefined = true;
@@ -59,7 +59,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run the kernel and extension unit tests");
     const kernel_tests = b.addTest(.{ .root_module = kernel, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(kernel_tests).step);
-    // Extension tests run without evmxt, so they link their own Lua.
+    // Extension tests run without stx, so they link their own Lua.
     const extension_tests_module = extensionsModule(b, target, optimize, c, secp256k1);
     extension_tests_module.linkLibrary(lua);
     const extension_tests = b.addTest(.{ .name = "extensions-test", .root_module = extension_tests_module, .filters = test_filters });

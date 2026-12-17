@@ -3,14 +3,14 @@
 #
 # On a desktop, Linux usually opens the box for you when you sign
 # in.  On a server or an SSH terminal, that automatic step is often missing.
-# Then evmxt cannot find the keyring and reports that Secret Service is
+# Then stx cannot find the keyring and reports that Secret Service is
 # unavailable or access is denied.
 #
-# Run this before evmxt when you first connect to the VM, or whenever evmxt
+# Run this before stx when you first connect to the VM, or whenever stx
 # reports a keyring error:
 #
 #   source scripts/enable_keyring.sh --unlock
-#   zig-out/bin/evmxt
+#   zig-out/bin/stx
 #
 # `source` is important: it runs these commands *in this terminal*, so the
 # terminal remembers where the keyring service lives.  Running

@@ -1,7 +1,7 @@
 .{
-    .name = .evmxt,
+    .name = .stx,
     .version = "0.0.0",
-    .fingerprint = 0x2925eec8968b3ee1, // Changing this has security and trust implications.
+    .fingerprint = 0xbc7b4ae7e9eee591, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // Lua is the VM that runs program.lua; built from source.
