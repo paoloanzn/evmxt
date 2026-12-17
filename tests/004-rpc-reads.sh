@@ -72,7 +72,7 @@ RPC
 expect_process 'T4.2: a JSON-RPC error from eth_chainId stops the program' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Failed to query eth_chainId
+stx: error: Failed to query eth_chainId
 STDERR
 
 cat > rpc.jsonl <<'RPC'
@@ -81,7 +81,7 @@ RPC
 expect_process 'T4.3: an HTTP error status fails the request even with a result body' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Failed to query eth_chainId
+stx: error: Failed to query eth_chainId
 STDERR
 
 cat > rpc.jsonl <<'RPC'
@@ -90,13 +90,13 @@ RPC
 expect_process 'T4.4: a reply that is not JSON fails the request' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Failed to query eth_chainId
+stx: error: Failed to query eth_chainId
 STDERR
 
 expect_process 'T4.5: an unreachable node fails the request' 1 \
     env RPC_URL=http://127.0.0.1:1/ "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Failed to query eth_chainId
+stx: error: Failed to query eth_chainId
 STDERR
 
 cat > rpc.jsonl <<'RPC'
@@ -105,7 +105,7 @@ RPC
 expect_process 'T4.6: an empty chain ID quantity is rejected' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Failed to decode eth_chainId
+stx: error: Failed to decode eth_chainId
 STDERR
 
 cat > rpc.jsonl <<'RPC'
@@ -114,7 +114,7 @@ RPC
 expect_process 'T4.7: a chain ID above the Lua integer range is rejected' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Chain ID exceeds the Lua integer range
+stx: error: Chain ID exceeds the Lua integer range
 STDERR
 
 cat > program.lua <<'LUA'
@@ -123,7 +123,7 @@ LUA
 expect_process 'T4.8: get_chain_id refuses a payload without a request' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: evm.get_chain_id does not accept data
+stx: error: evm.get_chain_id does not accept data
 STDERR
 
 cat > program.lua <<LUA
@@ -141,7 +141,7 @@ RPC
 expect_process 'T4.9: a nonce quantity with a leading zero is rejected' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Invalid nonce returned by eth_getTransactionCount
+stx: error: Invalid nonce returned by eth_getTransactionCount
 STDERR
 
 cat > rpc.jsonl <<RPC
@@ -150,7 +150,7 @@ RPC
 expect_process 'T4.10: a JSON-RPC error from eth_getTransactionCount stops the program' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Failed to query eth_getTransactionCount
+stx: error: Failed to query eth_getTransactionCount
 STDERR
 
 cat > program.lua <<LUA
@@ -177,7 +177,7 @@ RPC
 expect_process 'T4.12: a balance quantity with a leading zero is rejected' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: eth_getBalance returned an invalid balance quantity
+stx: error: eth_getBalance returned an invalid balance quantity
 STDERR
 
 cat > rpc.jsonl <<RPC
@@ -186,7 +186,7 @@ RPC
 expect_process 'T4.13: a JSON-RPC error from eth_getBalance stops the program' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: eth_getBalance RPC request failed
+stx: error: eth_getBalance RPC request failed
 STDERR
 
 cat > program.lua <<'LUA'
@@ -196,7 +196,7 @@ LUA
 expect_process 'T4.14: get_balance without a wallet fails without a request' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: evm.get_balance requires an active wallet
+stx: error: evm.get_balance requires an active wallet
 STDERR
 
 cat > program.lua <<LUA
@@ -254,7 +254,7 @@ RPC
 expect_process 'T4.17: eth_call result data with an odd number of digits is rejected' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: eth_call returned invalid result data
+stx: error: eth_call returned invalid result data
 STDERR
 
 cat > rpc.jsonl <<'RPC'
@@ -263,7 +263,7 @@ RPC
 expect_process 'T4.18: a reverted eth_call stops the program' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: eth_call RPC request failed
+stx: error: eth_call RPC request failed
 STDERR
 
 cat > program.lua <<'LUA'
@@ -274,7 +274,7 @@ LUA
 expect_process 'T4.19: eth_call needs a full destination address' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: call requires Op.to: 0x followed by 40 hex digits
+stx: error: call requires Op.to: 0x followed by 40 hex digits
 STDERR
 
 cat > program.lua <<LUA
@@ -302,7 +302,7 @@ RPC
 expect_process 'T4.21: a lamport balance above the Lua integer range is rejected' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Balance exceeds the Lua integer range
+stx: error: Balance exceeds the Lua integer range
 STDERR
 
 cat > rpc.jsonl <<RPC
@@ -311,7 +311,7 @@ RPC
 expect_process 'T4.22: a JSON-RPC error from getBalance stops the program' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: getBalance RPC request failed
+stx: error: getBalance RPC request failed
 STDERR
 
 cat > program.lua <<'LUA'
@@ -321,7 +321,7 @@ LUA
 expect_process 'T4.23: solana.get_balance without a wallet fails without a request' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: solana.get_balance requires an active wallet
+stx: error: solana.get_balance requires an active wallet
 STDERR
 
 cat > program.lua <<'LUA'
@@ -348,13 +348,13 @@ RPC
 expect_process 'T4.25: a JSON-RPC error from getSlot stops the program' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: getSlot RPC request failed
+stx: error: getSlot RPC request failed
 STDERR
 
 expect_process 'T4.26: a read without a node URL fails without a request' 1 \
     "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: solana.get_slot requires an RPC URL
+stx: error: solana.get_slot requires an RPC URL
 STDERR
 
 cat > program.lua <<'LUA'
@@ -363,7 +363,7 @@ LUA
 expect_process 'T4.27: solana.get_slot refuses a payload without a request' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: solana.get_slot does not accept data
+stx: error: solana.get_slot does not accept data
 STDERR
 
 cat > program.lua <<'LUA'
@@ -385,7 +385,7 @@ RPC
 expect_process 'T4.29: a blockhash that is not 32 bytes of base58 is rejected' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: getLatestBlockhash returned an invalid blockhash
+stx: error: getLatestBlockhash returned an invalid blockhash
 STDERR
 
 # hyperliquid.info posts a Call without signed data as an info request and
@@ -418,7 +418,7 @@ info_exchange '{"type":"l2Book","coin":"BTC"}' \
 expect_process 'T4.32: a read the exchange answers with an error stops the program with its reason' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: hyperliquid.info: Invalid coin
+stx: error: hyperliquid.info: Invalid coin
 STDERR
 
 info_exchange '{"type":"l2Book","coin":"BTC"}' \
@@ -426,13 +426,13 @@ info_exchange '{"type":"l2Book","coin":"BTC"}' \
 expect_process 'T4.33: a read the exchange cannot parse stops the program with its reason' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: hyperliquid.info: Error parsing JSON into valid websocket request
+stx: error: hyperliquid.info: Error parsing JSON into valid websocket request
 STDERR
 
 expect_process 'T4.34: hyperliquid.info without a WebSocket URL fails without a request' 1 \
     "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: hyperliquid.info requires a WebSocket URL
+stx: error: hyperliquid.info requires a WebSocket URL
 STDERR
 
 # Each line is name|Lua data|message.
@@ -441,7 +441,7 @@ while IFS='|' read -r name data message <&5; do
     expect_process "T4.35: an unreadable read is rejected before sending ($name)" 1 \
         ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<STDOUT 3<<STDERR
 STDOUT
-(c) error: $message
+stx: error: $message
 STDERR
 done 5<<'READS'
 signed|{ signed() }|hyperliquid.info sends no signature, so it takes a Call without signed data

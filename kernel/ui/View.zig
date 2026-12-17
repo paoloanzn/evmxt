@@ -1,0 +1,545 @@
+//! A window's view, compiled once from a tree of plain Lua tables and then
+//! filled with values on every update, as `Call.compile` fixes a call's
+//! layout once and each call supplies only values.
+//!
+//! `compile` reads the tree (see lua-lib/ui/view.lua) into flat `Node`s:
+//! each widget's kind, its literal text and the slots its values come
+//! from. A slot is a key of the values table: a name, or a position inside
+//! an `each` element. `apply` reads only those slots and writes a `Frame`:
+//! the widgets to draw, with every text resolved and every `each` and
+//! `when` expanded. The UI thread draws Frames; it never reads Lua.
+
+const std = @import("std");
+const lua = @import("../lua/main.zig");
+
+const Diagnostic = @import("../Diagnostic.zig");
+const Lua = lua.Lua;
+
+const View = @This();
+
+nodes: []const Node,
+/// The literal text the nodes point into.
+pool: []const u8,
+
+pub const Error = Diagnostic.Error;
+
+pub const Kind = enum(u8) {
+    column,
+    row,
+    text,
+    number,
+    button,
+    input,
+    toggle,
+    select,
+    table,
+    book,
+    chart,
+    spacer,
+    separator,
+    /// Its child, once per element of a list slot.
+    each,
+    /// Its child, when a slot is truthy.
+    when,
+    /// A table's cell, only in Frames.
+    cell,
+};
+
+/// Text in a pool: `off` and `len` bytes.
+pub const Str = struct {
+    off: u32 = 0,
+    len: u32 = 0,
+
+    pub fn of(s: Str, pool: []const u8) []const u8 {
+        return pool[s.off..][0..s.len];
+    }
+};
+
+/// Where a value comes from: nowhere, a field of the values (or of the
+/// current `each` element), or a position in the current element.
+pub const Slot = union(enum) {
+    none,
+    name: Str,
+    index: u32,
+};
+
+pub const Node = struct {
+    kind: Kind,
+    /// Nodes in this subtree, itself included: the next sibling is at
+    /// its index plus `size`.
+    size: u32 = 1,
+    /// The widget's id, which its events carry.
+    id: Str = .{},
+    /// Literal text: a text's words, a button's or toggle's label, an
+    /// input's placeholder, a select's options or a table's column
+    /// titles (both separated by `separator`).
+    text: Str = .{},
+    /// The slot of the widget's value, a list's elements, or a feed.
+    value: Slot = .none,
+    /// The slot that disables a widget, or that a `when` tests.
+    flag: Slot = .none,
+    /// A number's decimals, or -1 to show it as it is.
+    decimals: i8 = -1,
+    /// A number's prefix and suffix.
+    prefix: Str = .{},
+    suffix: Str = .{},
+    /// A gap, a height or a depth, by kind; 0 for the default.
+    hint: f32 = 0,
+};
+
+/// Separates the options of a select and the titles of a table.
+pub const separator: u8 = 0x1f;
+
+/// The most nodes and literal bytes one view compiles to.
+pub const max_nodes = 1024;
+pub const max_pool = 16 * 1024;
+
+/// What `compile` writes into before the result is copied into Lua.
+pub const Builder = struct {
+    nodes: [max_nodes]Node = undefined,
+    count: u32 = 0,
+    pool: [max_pool]u8 = undefined,
+    pool_len: u32 = 0,
+
+    fn add(b: *Builder, node: Node) ?u32 {
+        if (b.count == max_nodes) return null;
+        b.nodes[b.count] = node;
+        b.count += 1;
+        return b.count - 1;
+    }
+
+    fn intern(b: *Builder, bytes: []const u8) ?Str {
+        if (bytes.len > max_pool - b.pool_len) return null;
+        const at = b.pool_len;
+        @memcpy(b.pool[at..][0..bytes.len], bytes);
+        b.pool_len += @intCast(bytes.len);
+        return .{ .off = at, .len = @intCast(bytes.len) };
+    }
+};
+
+/// Compile the tree at `index` into `b`. A failure names the node's path.
+pub fn compile(b: *Builder, l: Lua, index: c_int, message: *Diagnostic) Error!View {
+    b.count = 0;
+    b.pool_len = 0;
+    try compileNode(b, l, l.absIndex(index), "view", message);
+    return .{ .nodes = b.nodes[0..b.count], .pool = b.pool[0..b.pool_len] };
+}
+
+fn compileNode(b: *Builder, l: Lua, table: c_int, path: []const u8, message: *Diagnostic) Error!void {
+    if (!l.checkStack(4)) return message.fail("{s}: the view is nested too deeply", .{path});
+    if (!l.isTable(table)) return message.fail("{s} must be a table made by lua-lib.ui.view", .{path});
+    _ = l.rawGetField(table, "kind");
+    const kind_name = l.stringAt(-1) orelse "";
+    const kind = std.meta.stringToEnum(Kind, kind_name) orelse {
+        l.pop(1);
+        return message.fail("{s} has no widget kind", .{path});
+    };
+    l.pop(1);
+    if (kind == .cell) return message.fail("{s}: cell is not a widget", .{path});
+
+    var node: Node = .{ .kind = kind };
+    node.id = try literal(b, l, table, "id", path, message);
+    node.text = switch (kind) {
+        .text => try literal(b, l, table, "text", path, message),
+        .button, .toggle => try literal(b, l, table, "label", path, message),
+        .input => try literal(b, l, table, "placeholder", path, message),
+        .select => try list(b, l, table, "options", path, message),
+        .table => try list(b, l, table, "columns", path, message),
+        else => .{},
+    };
+    node.value = try slot(b, l, table, switch (kind) {
+        .each => "list",
+        .book, .chart => "feed",
+        .table => "rows",
+        else => "value",
+    }, path, message);
+    node.flag = try slot(b, l, table, if (kind == .when) "cond" else "disabled", path, message);
+    node.prefix = try literal(b, l, table, "prefix", path, message);
+    node.suffix = try literal(b, l, table, "suffix", path, message);
+    if (try number(l, table, "decimals", path, message)) |d| {
+        if (d < 0 or d > 18) return message.fail("{s}.decimals must be from 0 to 18", .{path});
+        node.decimals = @intFromFloat(d);
+    }
+    node.hint = @floatCast(try number(l, table, switch (kind) {
+        .book => "depth",
+        .chart, .table => "height",
+        .spacer => "size",
+        else => "gap",
+    }, path, message) orelse 0);
+
+    switch (kind) {
+        .button, .input, .toggle, .select => if (node.id.len == 0) return message.fail("{s}: a {t} needs an id", .{ path, kind }),
+        .book, .chart => if (node.value == .none) return message.fail("{s}: a {t} needs a feed slot", .{ path, kind }),
+        .each => if (node.value == .none) return message.fail("{s}: each needs a list slot", .{path}),
+        .when => if (node.flag == .none) return message.fail("{s}: when needs a cond slot", .{path}),
+        else => {},
+    }
+
+    const at = b.add(node) orelse return message.fail("the view has more than {d} widgets", .{max_nodes});
+    const count = l.rawLen(table);
+    switch (kind) {
+        .column, .row, .each, .when => {},
+        else => if (count != 0) return message.fail("{s}: a {t} has no children", .{ path, kind }),
+    }
+    if ((kind == .each or kind == .when) and count != 1) return message.fail("{s}: {t} takes exactly one child", .{ path, kind });
+    var buffer: [256]u8 = undefined;
+    for (1..count + 1) |i| {
+        _ = l.rawGetIndex(table, @intCast(i));
+        const child_path = std.fmt.bufPrint(&buffer, "{s}[{d}]", .{ path, i }) catch path;
+        try compileNode(b, l, l.getTop(), child_path, message);
+        l.pop(1);
+    }
+    b.nodes[at].size = b.count - at;
+}
+
+fn literal(b: *Builder, l: Lua, table: c_int, field: [:0]const u8, path: []const u8, message: *Diagnostic) Error!Str {
+    defer l.pop(1);
+    return switch (l.rawGetField(table, field)) {
+        .nil => .{},
+        .string => b.intern(l.stringAt(-1).?) orelse message.fail("the view's text is longer than {d} bytes", .{max_pool}),
+        else => message.fail("{s}.{s} must be a string", .{ path, field }),
+    };
+}
+
+/// A list of strings, joined with `separator`.
+fn list(b: *Builder, l: Lua, table: c_int, field: [:0]const u8, path: []const u8, message: *Diagnostic) Error!Str {
+    defer l.pop(1);
+    if (l.rawGetField(table, field) == .nil) return .{};
+    if (!l.isTable(-1)) return message.fail("{s}.{s} must be a list of strings", .{ path, field });
+    const start = b.pool_len;
+    const count = l.rawLen(-1);
+    for (1..count + 1) |i| {
+        defer l.pop(1);
+        _ = l.rawGetIndex(-1, @intCast(i));
+        const item = l.stringAt(-1) orelse return message.fail("{s}.{s} must be a list of strings", .{ path, field });
+        if (i > 1) _ = b.intern(&.{separator}) orelse return message.fail("the view's text is longer than {d} bytes", .{max_pool});
+        _ = b.intern(item) orelse return message.fail("the view's text is longer than {d} bytes", .{max_pool});
+    }
+    return .{ .off = start, .len = b.pool_len - start };
+}
+
+fn slot(b: *Builder, l: Lua, table: c_int, field: [:0]const u8, path: []const u8, message: *Diagnostic) Error!Slot {
+    defer l.pop(1);
+    return switch (l.rawGetField(table, field)) {
+        .nil => .none,
+        .string => .{ .name = b.intern(l.stringAt(-1).?) orelse return message.fail("the view's text is longer than {d} bytes", .{max_pool}) },
+        .number => if (l.isInteger(-1) and l.toInteger(-1).? >= 1 and l.toInteger(-1).? <= std.math.maxInt(u32))
+            .{ .index = @intCast(l.toInteger(-1).?) }
+        else
+            message.fail("{s}.{s} must be a slot name or a position from 1", .{ path, field }),
+        else => message.fail("{s}.{s} must be a slot name or a position from 1", .{ path, field }),
+    };
+}
+
+fn number(l: Lua, table: c_int, field: [:0]const u8, path: []const u8, message: *Diagnostic) Error!?f64 {
+    defer l.pop(1);
+    return switch (l.rawGetField(table, field)) {
+        .nil => null,
+        .number => l.toNumber(-1).?,
+        else => message.fail("{s}.{s} must be a number", .{ path, field }),
+    };
+}
+
+/// One widget to draw, its values resolved.
+pub const Item = struct {
+    kind: Kind,
+    /// Items in this subtree, itself included.
+    size: u32 = 1,
+    /// Tells widgets apart across frames: the id and the list positions
+    /// it sits at.
+    key: u64 = 0,
+    id: Str = .{},
+    /// The position in the innermost `each` list, from 1, or 0.
+    index: u32 = 0,
+    /// What it shows: words, a label, a formatted number, an input's text.
+    text: Str = .{},
+    /// A placeholder, options or column titles.
+    aux: Str = .{},
+    /// Disabled, or a toggle's state.
+    flag: bool = false,
+    /// A select's chosen option, or -1.
+    choice: i32 = -1,
+    /// A book's or chart's feed handle, from 1.
+    feed: u32 = 0,
+    hint: f32 = 0,
+};
+
+/// A view filled with values: what one window shows.
+pub const Frame = struct {
+    items: []Item,
+    pool: []u8,
+    /// Counts the frames a window published, so readers see a new one.
+    serial: u64 = 0,
+
+    pub fn text(f: *const Frame, s: Str) []const u8 {
+        return s.of(f.pool);
+    }
+};
+
+/// Where `apply` writes a Frame.
+pub const FrameBuffer = struct {
+    items: [max_items]Item = undefined,
+    pool: [max_frame_pool]u8 = undefined,
+    frame: Frame = .{ .items = &.{}, .pool = &.{} },
+
+    pub const max_items = 4096;
+    pub const max_frame_pool = 128 * 1024;
+};
+
+const Writer = struct {
+    out: *FrameBuffer,
+    count: u32 = 0,
+    pool_len: u32 = 0,
+    view: *const View,
+    l: Lua,
+    message: *Diagnostic,
+
+    fn add(w: *Writer, item: Item) Error!u32 {
+        if (w.count == FrameBuffer.max_items) return w.message.fail("the view shows more than {d} widgets", .{FrameBuffer.max_items});
+        w.out.items[w.count] = item;
+        w.count += 1;
+        return w.count - 1;
+    }
+
+    fn intern(w: *Writer, bytes: []const u8) Error!Str {
+        if (bytes.len > FrameBuffer.max_frame_pool - w.pool_len) return w.message.fail("the view shows more than {d} KiB of text", .{FrameBuffer.max_frame_pool >> 10});
+        const at = w.pool_len;
+        @memcpy(w.out.pool[at..][0..bytes.len], bytes);
+        w.pool_len += @intCast(bytes.len);
+        return .{ .off = at, .len = @intCast(bytes.len) };
+    }
+
+    fn copy(w: *Writer, s: Str) Error!Str {
+        return w.intern(s.of(w.view.pool));
+    }
+
+    /// Push the slot's value from the scope table at `scope`.
+    fn push(w: *Writer, s: Slot, scope: c_int) void {
+        switch (s) {
+            .none => w.l.pushNil(),
+            .name => |name| {
+                if (!w.l.isTable(scope)) return w.l.pushNil();
+                w.l.pushString(name.of(w.view.pool));
+                _ = w.l.rawGet(scope);
+            },
+            .index => |i| {
+                if (!w.l.isTable(scope)) return w.l.pushNil();
+                _ = w.l.rawGetIndex(scope, i);
+            },
+        }
+    }
+
+    /// The value on top of the stack as text, the way a text shows it.
+    fn valueText(w: *Writer, node: *const Node) Error!Str {
+        const l = w.l;
+        var buffer: [64]u8 = undefined;
+        const start = w.pool_len;
+        if (node.prefix.len != 0) _ = try w.copy(node.prefix);
+        switch (l.typeOf(-1)) {
+            .nil => {},
+            .string => _ = try w.intern(l.stringAt(-1).?),
+            .boolean => _ = try w.intern(if (l.toBoolean(-1)) "true" else "false"),
+            .number => {
+                const text = if (node.decimals >= 0)
+                    formatFixed(&buffer, l.toNumber(-1).?, @intCast(node.decimals))
+                else if (l.isInteger(-1))
+                    std.fmt.bufPrint(&buffer, "{d}", .{l.toInteger(-1).?}) catch unreachable
+                else
+                    std.fmt.bufPrint(&buffer, "{d}", .{l.toNumber(-1).?}) catch "?";
+                _ = try w.intern(text);
+            },
+            else => _ = try w.intern("?"),
+        }
+        if (node.suffix.len != 0) _ = try w.copy(node.suffix);
+        return .{ .off = start, .len = w.pool_len - start };
+    }
+
+    fn emitAll(w: *Writer, first: u32, end: u32, scope: c_int, key: u64, index: u32) Error!void {
+        var at = first;
+        while (at < end) : (at += w.view.nodes[at].size) try w.emit(at, scope, key, index);
+    }
+
+    fn emit(w: *Writer, at: u32, scope: c_int, key: u64, index: u32) Error!void {
+        const n = &w.view.nodes[at];
+        const l = w.l;
+        if (!l.checkStack(6)) return w.message.fail("the view is nested too deeply", .{});
+        const top = l.getTop();
+        defer l.setTop(top);
+        const item_key = std.hash.Wyhash.hash(key, std.mem.asBytes(&at));
+        switch (n.kind) {
+            .when => {
+                w.push(n.flag, scope);
+                if (l.toBoolean(-1)) try w.emitAll(at + 1, at + n.size, scope, key, index);
+                return;
+            },
+            .each => {
+                w.push(n.value, scope);
+                const elements = l.getTop();
+                if (!l.isTable(elements)) return;
+                const count = l.rawLen(elements);
+                for (1..count + 1) |i| {
+                    _ = l.rawGetIndex(elements, @intCast(i));
+                    const element = l.getTop();
+                    const element_key = std.hash.Wyhash.hash(item_key, std.mem.asBytes(&i));
+                    try w.emitAll(at + 1, at + n.size, element, element_key, @intCast(i));
+                    l.setTop(elements);
+                }
+                return;
+            },
+            else => {},
+        }
+
+        var item: Item = .{ .kind = n.kind, .key = item_key, .index = index, .hint = n.hint };
+        item.id = try w.copy(n.id);
+        if (n.id.len != 0) item.key = std.hash.Wyhash.hash(key, n.id.of(w.view.pool));
+        w.push(n.flag, scope);
+        item.flag = l.toBoolean(-1);
+        l.pop(1);
+        switch (n.kind) {
+            .text => {
+                if (n.value == .none) {
+                    item.text = try w.copy(n.text);
+                } else {
+                    w.push(n.value, scope);
+                    item.text = try w.valueText(n);
+                }
+            },
+            .number, .input => {
+                w.push(n.value, scope);
+                item.text = try w.valueText(n);
+                item.aux = try w.copy(n.text);
+            },
+            .button => item.text = try w.copy(n.text),
+            .toggle => {
+                item.text = try w.copy(n.text);
+                w.push(n.value, scope);
+                item.flag = l.toBoolean(-1);
+            },
+            .select => {
+                item.aux = try w.copy(n.text);
+                w.push(n.value, scope);
+                if (l.stringAt(-1)) |chosen| {
+                    var options = std.mem.splitScalar(u8, n.text.of(w.view.pool), separator);
+                    var i: i32 = 0;
+                    while (options.next()) |option| : (i += 1) {
+                        if (std.mem.eql(u8, option, chosen)) item.choice = i;
+                    }
+                }
+            },
+            .book, .chart => {
+                w.push(n.value, scope);
+                if (l.isTable(-1)) _ = l.rawGetField(-1, "feed");
+                if (l.toInteger(-1)) |handle| {
+                    if (handle > 0 and handle <= std.math.maxInt(u32)) item.feed = @intCast(handle);
+                }
+            },
+            .table => item.aux = try w.copy(n.text),
+            .column, .row, .spacer, .separator => {},
+            .each, .when, .cell => unreachable,
+        }
+        l.setTop(top);
+        const item_at = try w.add(item);
+        switch (n.kind) {
+            .column, .row => try w.emitAll(at + 1, at + n.size, scope, item.key, index),
+            .table => try w.cells(n, scope),
+            else => {},
+        }
+        w.out.items[item_at].size = w.count - item_at;
+    }
+
+    /// A table's rows, a list of lists, as one cell per value.
+    fn cells(w: *Writer, n: *const Node, scope: c_int) Error!void {
+        const l = w.l;
+        w.push(n.value, scope);
+        const rows = l.getTop();
+        if (!l.isTable(rows)) return;
+        const row_count = l.rawLen(rows);
+        for (1..row_count + 1) |r| {
+            _ = l.rawGetIndex(rows, @intCast(r));
+            const row = l.getTop();
+            if (l.isTable(row)) {
+                const cell_count = l.rawLen(row);
+                for (1..cell_count + 1) |c| {
+                    _ = l.rawGetIndex(row, @intCast(c));
+                    const text = try w.valueText(&.{ .kind = .cell });
+                    _ = try w.add(.{ .kind = .cell, .index = @intCast(r), .text = text, .hint = @floatFromInt(c) });
+                    l.pop(1);
+                }
+            }
+            l.setTop(rows);
+        }
+    }
+};
+
+/// Fill the view with the values table at `values` and write the Frame
+/// into `out`. Slices in the Frame point into `out`.
+pub fn apply(v: *const View, l: Lua, values: c_int, out: *FrameBuffer, message: *Diagnostic) Error!*const Frame {
+    var w: Writer = .{ .out = out, .view = v, .l = l, .message = message };
+    const scope = l.absIndex(values);
+    if (v.nodes.len != 0) try w.emit(0, scope, 0, 0);
+    out.frame = .{ .items = out.items[0..w.count], .pool = out.pool[0..w.pool_len], .serial = out.frame.serial };
+    return &out.frame;
+}
+
+/// `value` with exactly `decimals` digits after the point, rounded half
+/// away from zero. Values too large for the buffer show as "?".
+fn formatFixed(buffer: []u8, value: f64, decimals: u8) []const u8 {
+    return std.fmt.bufPrint(buffer, "{d:.[1]}", .{ value, decimals }) catch "?";
+}
+
+const testing = std.testing;
+
+fn testView(code: [:0]const u8, b: *Builder, l: Lua) !View {
+    var message: Diagnostic = .{};
+    if (!l.loadString(code) or !l.pcall(0, 1)) return error.LuaFailed;
+    return compile(b, l, -1, &message);
+}
+
+test "View: compile flattens the tree, apply resolves values" {
+    const gpa = testing.allocator;
+    const l = Lua.init(&gpa) orelse return error.OutOfMemory;
+    defer l.close();
+    l.openLibs();
+    const b = try testing.allocator.create(Builder);
+    defer testing.allocator.destroy(b);
+    const view = try testView(
+        \\return { kind = "column",
+        \\  { kind = "text", text = "Ticket" },
+        \\  { kind = "number", value = "mid", decimals = 2, prefix = "$" },
+        \\  { kind = "when", cond = "busy", { kind = "text", value = "status" } },
+        \\  { kind = "each", list = "orders", { kind = "row", { kind = "text", value = 1 }, { kind = "button", id = "cancel", label = "x" } } },
+        \\  { kind = "select", id = "side", options = { "buy", "sell" }, value = "side" },
+        \\}
+    , b, l);
+    try testing.expectEqual(10, view.nodes.len);
+    try testing.expectEqual(10, view.nodes[0].size);
+
+    try testing.expect(l.loadString(
+        \\return { mid = 101.456, busy = true, status = "sending", side = "sell",
+        \\  orders = { { "A" }, { "B" } } }
+    ) and l.pcall(0, 1));
+    const out = try testing.allocator.create(FrameBuffer);
+    defer testing.allocator.destroy(out);
+    var message: Diagnostic = .{};
+    const frame = try view.apply(l, -1, out, &message);
+    // column, text, number, text(status), row, text, button, row, text, button, select
+    try testing.expectEqual(11, frame.items.len);
+    try testing.expectEqualStrings("$101.46", frame.text(frame.items[2].text));
+    try testing.expectEqualStrings("sending", frame.text(frame.items[3].text));
+    try testing.expectEqualStrings("B", frame.text(frame.items[8].text));
+    try testing.expectEqual(2, frame.items[9].index);
+    try testing.expect(frame.items[6].key != frame.items[9].key);
+    try testing.expectEqual(1, frame.items[10].choice);
+}
+
+test "View: compile names the node that is wrong" {
+    const gpa = testing.allocator;
+    const l = Lua.init(&gpa) orelse return error.OutOfMemory;
+    defer l.close();
+    const b = try testing.allocator.create(Builder);
+    defer testing.allocator.destroy(b);
+    var message: Diagnostic = .{};
+    try testing.expect(l.loadString("return { kind = 'column', { kind = 'button', label = 'Go' } }") and l.pcall(0, 1));
+    try testing.expectError(error.Failed, compile(b, l, -1, &message));
+    try testing.expectEqualStrings("view[1]: a button needs an id", message.text);
+}

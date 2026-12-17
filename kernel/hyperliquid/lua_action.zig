@@ -24,12 +24,12 @@ const hex = @import("../hex.zig");
 const lua = @import("../lua/main.zig");
 const msgpack = @import("msgpack.zig");
 
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Diagnostic = @import("../Diagnostic.zig");
 const Integer = lua.Integer;
 const Lua = lua.Lua;
 const Scratch = @import("../Scratch.zig");
 
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Error = Diagnostic.Error || Scratch.Error;
 
 /// Type tags shared with lua-lib/hyperliquid/compiler.lua.
 const Kind = enum(Integer) {
@@ -127,7 +127,7 @@ pub const Action = struct {
     expires_after: ?u64,
     nonce: ?u64,
 
-    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *ErrorMessage) Error!Action {
+    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *Diagnostic) Error!Action {
         var r: Reader = .{ .vm = co, .scratch = s, .message = message, .out = undefined };
         return r.action(co.absIndex(data));
     }
@@ -137,7 +137,7 @@ pub const Action = struct {
 pub const Query = struct {
     encoded: Encoded,
 
-    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *ErrorMessage) Error!Query {
+    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *Diagnostic) Error!Query {
         var r: Reader = .{ .vm = co, .scratch = s, .message = message, .out = undefined };
         return r.query(co.absIndex(data));
     }
@@ -157,18 +157,18 @@ const Scalar = union(enum) {
 const Reader = struct {
     vm: Lua,
     scratch: Scratch,
-    message: *ErrorMessage,
+    message: *Diagnostic,
     out: *std.Io.Writer,
     /// Where the value being read sits, such as "orders[1].t.limit.tif".
     path: [2048]u8 = undefined,
     path_len: usize = 0,
 
-    fn fail(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error {
+    fn fail(r: *Reader, comptime format: []const u8, args: anytype) Diagnostic.Error {
         if (r.path_len == 0) return r.message.fail(format, args);
         return r.message.fail("{s}: " ++ format, .{r.path[0..r.path_len]} ++ args);
     }
 
-    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error!void {
+    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) Diagnostic.Error!void {
         const added = std.fmt.bufPrint(r.path[r.path_len..], format, args) catch
             return r.fail("field path is too long", .{});
         r.path_len += added.len;
@@ -667,7 +667,7 @@ const Reader = struct {
 const testing = std.testing;
 
 /// Run `code`, which returns an operation's data, and read it as T.
-fn testRead(comptime T: type, vm: Lua, code: [:0]const u8, s: Scratch, message: *ErrorMessage) (Error || error{TestUnexpectedResult})!T {
+fn testRead(comptime T: type, vm: Lua, code: [:0]const u8, s: Scratch, message: *Diagnostic) (Error || error{TestUnexpectedResult})!T {
     try testing.expect(vm.loadString(code) and vm.pcall(0, 1));
     defer vm.pop(1);
     const top = vm.getTop();
@@ -691,7 +691,7 @@ test "Action: an order as MessagePack, in field order, with its typed data" {
     defer vm.close();
     var buffer: [8192]u8 = undefined;
     var owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     const action = try testRead(Action, vm,
         \\local uint, bool, decimal, string = { kind = 1 }, { kind = 3 }, { kind = 5 }, { kind = 4 }
         \\local function field(name, type, optional) return { name = name, type = type, optional = optional } end
@@ -735,7 +735,7 @@ test "Action: network and nonce fields are left for the Machine, and sign as mem
     defer vm.close();
     var buffer: [8192]u8 = undefined;
     var owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     const action = try testRead(Action, vm,
         \\return { { prefix = "usdSend", params = {
         \\    { name = "hyperliquidChain", type = { kind = 10, mainnet = "Mainnet", testnet = "Testnet" } },
@@ -772,7 +772,7 @@ test "Query: a read is its action alone" {
     defer vm.close();
     var buffer: [4096]u8 = undefined;
     var owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     const query = try testRead(Query, vm,
         \\return { { prefix = "l2Book", params = { { name = "coin", type = { kind = 4 } } }, values = { "BTC" } } }
     , .init(&owner), &message);
@@ -837,11 +837,11 @@ test "Action and Query: errors name the field path" {
         defer vm.close();
         var buffer: [8192]u8 = undefined;
         var owner: std.heap.FixedBufferAllocator = .init(&buffer);
-        var message: ErrorMessage = .{};
+        var message: Diagnostic = .{};
         if (case.query) {
-            try testing.expectError(error.OperationFailed, testRead(Query, vm, case.code, .init(&owner), &message));
+            try testing.expectError(error.Failed, testRead(Query, vm, case.code, .init(&owner), &message));
         } else {
-            try testing.expectError(error.OperationFailed, testRead(Action, vm, case.code, .init(&owner), &message));
+            try testing.expectError(error.Failed, testRead(Action, vm, case.code, .init(&owner), &message));
         }
         try testing.expectEqualStrings(case.message, message.text);
     }

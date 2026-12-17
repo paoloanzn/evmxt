@@ -14,6 +14,22 @@
             .url = "https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.7.1.tar.gz",
             .hash = "N-V-__8AAO1SWwCbwhTAU7t6L3XQtTy6TzE8CiOGHjENn_rl",
         },
+        // stb_truetype rasterizes the UI's font (kernel/ui/Font.zig). npm's
+        // stb.c mirrors github.com/nothings/stb.
+        .stb = .{
+            .url = "https://registry.npmjs.org/stb.c/-/stb.c-2.17.2.tgz",
+            .hash = "N-V-__8AAB2vGwCeHRu3RmbXGaPcYCLtfQJR9i2y552qgItr",
+        },
+        // DejaVu Sans, the UI's font, embedded in the executable.
+        .dejavu = .{
+            .url = "https://registry.npmjs.org/dejavu-fonts-ttf/-/dejavu-fonts-ttf-2.37.3.tgz",
+            .hash = "N-V-__8AAPS7tQDSiJCF22eqs5kdbqqe-dA16JwdQohTLLw0",
+        },
+        // SDL3 opens the UI's windows and draws them (kernel/ui/Sdl.zig).
+        .sdl = .{
+            .url = "https://github.com/libsdl-org/SDL/releases/download/release-3.2.26/SDL3-3.2.26.tar.gz",
+            .hash = "N-V-__8AAFzOigMSFb3U2jGYqLc-09H2MAJ6dtfOjPwa9OKB",
+        },
     },
     .paths = .{
         "build.zig",

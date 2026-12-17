@@ -11,8 +11,11 @@ suite, what it covers, how the mock node behaves, and how to add a case.
 
 1. `tests/run.sh` resolves the kernel executable. It uses `APP` when that is
    set; otherwise it builds the kernel and the Lua extensions with
-   `zig build`.
-2. Each numbered file (`001-boot.sh` … `006-call-encoding.sh`) gets a fresh
+   `zig build -Dui=headless`. The headless UI backend draws nothing: it
+   prints each window as text and plays a script of clicks and typing, so
+   `007-ui.sh` runs without a display. A kernel built for the desktop fails
+   that file.
+2. Each numbered file (`001-boot.sh` … `007-ui.sh`) gets a fresh
    project directory. It holds a copy of `lua-lib/` and `plugins/` and a default
    `config.lua` that gives every chain the mock as its node: `RPC_URL` for
    EVM and Solana, `WS_URL` for Hyperliquid. All cases in a file share this
@@ -58,7 +61,7 @@ mock node. See `.github/workflows/tests.yml`.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `APP` | run `zig build`, then use `zig-out/bin/stx` | Absolute path of the executable to test. A relative path is rejected. |
+| `APP` | run `zig build -Dui=headless`, then use `zig-out/bin/stx` | Absolute path of the executable to test. A relative path is rejected. |
 | `TMPDIR` | `/tmp` | Where the run directory is created. It is deleted when the run ends. |
 
 A passing run prints each case and command, then one line per file:
@@ -88,12 +91,12 @@ against `002-protocol.sh`:
 +++ .../capture/stdout.actual
 @@ -1 +1,2 @@
  before
-+(c) error: yielded value must be table
++stx: error: yielded value must be a table
   stderr differs:
 --- .../capture/stderr.expected
 +++ .../capture/stderr.actual
 @@ -1 +0,0 @@
--(c) error: yielded value must be table
+-stx: error: yielded value must be a table
 FAIL: T2.2: yielding a value that is not a table stops the program
 ```
 
@@ -114,9 +117,18 @@ The cases pin down the following contract:
   order, while `main` keeps going. Bad operation data stops the program when
   the operation is sent; any other failure stops it at `main`'s next yield.
   Operations left when `main` returns run before the program exits.
-- **Output:** Lua's `print` writes to stdout. Every kernel error is one line
-  on stderr, prefixed with `(c) error:` for kernel checks and `(lua) error:`
-  for Lua errors. Configuration errors have no prefix.
+- **Windows:** `{ open = path, props = table }` opens a window file
+  (`lua-lib/ui/window.lua`) in its own Lua state. The file returns a
+  `title`, `update(state, events, fx)` and `view(state)`, and optionally
+  `init(props)`. Each batch of events runs `update`, then `view`. `fx.send`
+  runs an Op whose result comes back as an `op` event; `fx.open` and
+  `fx.close` open another window and close this one. The run ends when
+  `main` has returned and no window is open. With the headless backend,
+  each window whose frame changed is printed whenever every window is idle,
+  then the next line of `global_config.ui.script` is played.
+- **Output:** Lua's `print` writes to stdout. Every error, from the kernel,
+  from Lua or from the configuration, is one line on stderr:
+  `stx: error: <message>`. The first error stops the program.
 
 | Exit status | Meaning |
 |---|---|
@@ -187,7 +199,7 @@ these rules or differs from the next exchange, the mock replies with HTTP 500.
 After the command exits, it prints the reason and exits 98:
 
 ```text
-(c) error: Failed to query eth_chainId
+stx: error: Failed to query eth_chainId
 mock-rpc: request 1 differs:
   expected: {"method":"eth_chainId","params":["x"]}
   actual:   {"jsonrpc":"2.0","method":"eth_chainId","id":1,"params":[]}

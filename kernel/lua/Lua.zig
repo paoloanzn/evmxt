@@ -149,6 +149,11 @@ pub fn rawGetField(l: Lua, index: c_int, name: [:0]const u8) Type {
     return @fromBackingInt(@intCast(c.lua_rawget(l.L, table)));
 }
 
+/// Pop a key and push t[key] without metamethods, where t is at `index`.
+pub fn rawGet(l: Lua, index: c_int) Type {
+    return @fromBackingInt(@intCast(c.lua_rawget(l.L, index)));
+}
+
 /// Push t[i] without metamethods, where t is at `index`.
 pub fn rawGetIndex(l: Lua, index: c_int, i: Integer) Type {
     return @fromBackingInt(@intCast(c.lua_rawgeti(l.L, index, i)));
@@ -218,6 +223,97 @@ pub fn rawSetIndex(l: Lua, index: c_int, i: Integer) void {
 
 pub fn pushFunction(l: Lua, function: c.lua_CFunction) void {
     c.lua_pushcclosure(l.L, function, 0);
+}
+
+pub fn pushValue(l: Lua, index: c_int) void {
+    c.lua_pushvalue(l.L, index);
+}
+
+/// Move the top value to `index`, shifting the values above it up.
+pub fn insert(l: Lua, index: c_int) void {
+    c.lua_rotate(l.L, index, 1);
+}
+
+/// Pop `n` values from `from` and push them onto `l`, a thread of the same state.
+pub fn xmove(from: Lua, l: Lua, n: c_int) void {
+    c.lua_xmove(from.L, l.L, n);
+}
+
+pub fn isNumber(l: Lua, index: c_int) bool {
+    return l.typeOf(index) == .number;
+}
+
+/// The value as a float, or null if it is not a number. Strings are not converted.
+pub fn toNumber(l: Lua, index: c_int) ?f64 {
+    if (!l.isNumber(index)) return null;
+    return c.lua_tonumberx(l.L, index, null);
+}
+
+pub fn pushLightUserdata(l: Lua, pointer: *anyopaque) void {
+    c.lua_pushlightuserdata(l.L, pointer);
+}
+
+/// The address of a full or light userdata, or null.
+pub fn toUserdata(l: Lua, index: c_int) ?*anyopaque {
+    return c.lua_touserdata(l.L, index);
+}
+
+/// Push a new full userdata of `size` bytes, aligned for any C type.
+pub fn newUserdata(l: Lua, size: usize) [*]align(16) u8 {
+    return @ptrCast(@alignCast(c.lua_newuserdatauv(l.L, size, 0).?));
+}
+
+/// Push the registry's metatable `name`, creating it if needed. Returns
+/// whether it is new.
+pub fn newMetatable(l: Lua, name: [:0]const u8) bool {
+    return c.luaL_newmetatable(l.L, name) != 0;
+}
+
+/// Pop a table and make it the metatable of the value at `index`.
+pub fn setMetatable(l: Lua, index: c_int) void {
+    _ = c.lua_setmetatable(l.L, index);
+}
+
+/// The userdata at `index` if its metatable is the registry's `name`.
+pub fn testUserdata(l: Lua, index: c_int, name: [:0]const u8) ?*anyopaque {
+    return c.luaL_testudata(l.L, index, name);
+}
+
+/// Set package.preload[name] to `open`, so that require(name) calls it.
+pub fn preload(l: Lua, name: [:0]const u8, open: c.lua_CFunction) void {
+    _ = c.lua_getglobal(l.L, "package");
+    _ = c.lua_getfield(l.L, -1, "preload");
+    c.lua_pushcclosure(l.L, open, 0);
+    c.lua_setfield(l.L, -2, name);
+    c.lua_settop(l.L, -3);
+}
+
+/// Registry[key] = top value, popping it.
+pub fn setRegistry(l: Lua, key: [:0]const u8) void {
+    c.lua_setfield(l.L, c.LUA_REGISTRYINDEX, key);
+}
+
+/// Push Registry[key].
+pub fn getRegistry(l: Lua, key: [:0]const u8) Type {
+    return @fromBackingInt(@intCast(c.lua_getfield(l.L, c.LUA_REGISTRYINDEX, key)));
+}
+
+/// Pop a value into the registry slot of an existing reference.
+pub fn rawSetRef(l: Lua, reference: c_int) void {
+    c.lua_rawseti(l.L, c.LUA_REGISTRYINDEX, reference);
+}
+
+/// Drop the registry reference `reference`.
+pub fn unref(l: Lua, reference: c_int) void {
+    c.luaL_unref(l.L, c.LUA_REGISTRYINDEX, reference);
+}
+
+/// luaL_error with a plain message: raise it, with the caller's position.
+pub fn raiseMessage(l: Lua, message: []const u8) noreturn {
+    l.pushWhere(1);
+    l.pushString(message);
+    l.concat(2);
+    l.raise();
 }
 
 // Registry.

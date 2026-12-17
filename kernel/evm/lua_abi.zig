@@ -14,7 +14,7 @@ const codec = @import("../lua/codec.zig");
 const eth = @import("eth.zig");
 const hex = @import("../hex.zig");
 const lua = @import("../lua/main.zig");
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Diagnostic = @import("../Diagnostic.zig");
 
 const Lua = lua.Lua;
 const Integer = lua.Integer;
@@ -36,7 +36,7 @@ const Kind = enum(Integer) {
     _,
 };
 
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Error = Diagnostic.Error || Scratch.Error;
 
 /// A contract call: the Op's destination, `Op.to`, and its compiled Call,
 /// `Op.data`, encoded as calldata in scratch.
@@ -49,7 +49,7 @@ pub const Call = struct {
     /// It reads its destination from Op.to.
     pub const takes_destination = true;
 
-    pub fn fromLua(co: Lua, op: c_int, data: c_int, s: Scratch, message: *ErrorMessage) Error!Call {
+    pub fn fromLua(co: Lua, op: c_int, data: c_int, s: Scratch, message: *Diagnostic) Error!Call {
         if (!co.checkStack(1)) return message.fail("invalid call operation stack", .{});
         _ = co.rawGetField(op, "to");
         const to = hex.parseFixed(20, co.stringAt(-1) orelse "") orelse
@@ -61,7 +61,7 @@ pub const Call = struct {
 
 /// Encode the Call at `call_index` into scratch, leaving the Lua stack as it
 /// was. The value tree and the calldata both live in scratch.
-pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *ErrorMessage) Error![]u8 {
+pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *Diagnostic) Error![]u8 {
     var reader: Reader = .{ .vm = vm, .scratch = s, .message = message };
     return reader.call(vm.absIndex(call_index));
 }
@@ -69,18 +69,18 @@ pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *ErrorMessage
 const Reader = struct {
     vm: Lua,
     scratch: Scratch,
-    message: *ErrorMessage,
+    message: *Diagnostic,
     /// Where the value being read sits, such as "argument #2.tuple[1][3]".
     path: [2048]u8 = undefined,
     path_len: usize = 0,
 
     /// Fail with the message prefixed by the current path, if any.
-    fn fail(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error {
+    fn fail(r: *Reader, comptime format: []const u8, args: anytype) Diagnostic.Error {
         if (r.path_len == 0) return r.message.fail(format, args);
         return r.message.fail("{s}: " ++ format, .{r.path[0..r.path_len]} ++ args);
     }
 
-    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error!void {
+    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) Diagnostic.Error!void {
         const added = std.fmt.bufPrint(r.path[r.path_len..], format, args) catch
             return r.fail("argument path is too long", .{});
         r.path_len += added.len;
@@ -294,7 +294,7 @@ const Reader = struct {
 };
 
 /// Run `code`, which returns a Call, and encode it.
-fn testEncode(code: [:0]const u8, message: *ErrorMessage) ![]u8 {
+fn testEncode(code: [:0]const u8, message: *Diagnostic) ![]u8 {
     const gpa = std.testing.allocator;
     const vm = Lua.init(&gpa) orelse return error.OutOfMemory;
     defer vm.close();
@@ -310,7 +310,7 @@ fn testEncode(code: [:0]const u8, message: *ErrorMessage) ![]u8 {
 }
 
 test "encodeCall: Call read from Lua" {
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     const calldata = try testEncode(
         \\return { selector = "\xa5\x64\x3b\xf2", values = { "dave", true, { 1, "0x02", 3 } }, params = {
         \\  { kind = 6, dynamic = true }, { kind = 2, dynamic = false },
@@ -369,8 +369,8 @@ test "encodeCall: error names the argument path" {
         },
     };
     for (cases) |case| {
-        var message: ErrorMessage = .{};
-        try std.testing.expectError(error.OperationFailed, testEncode(case.code, &message));
+        var message: Diagnostic = .{};
+        try std.testing.expectError(error.Failed, testEncode(case.code, &message));
         try std.testing.expectEqualStrings(case.message, message.text);
     }
 }

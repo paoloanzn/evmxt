@@ -36,7 +36,7 @@ rm config.lua
 expect_process 'T1.4: a missing config.lua stops startup' 1 \
     "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-Failed to load configuration: cannot open config.lua: No such file or directory
+stx: error: failed to load config.lua: cannot open config.lua: No such file or directory
 STDERR
 
 cat > config.lua <<'LUA'
@@ -45,7 +45,7 @@ LUA
 expect_process 'T1.5: a chain setting of the wrong type stops startup' 1 \
     "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-global_config.evm.rpc_url must be a string
+stx: error: global_config.evm.rpc_url must be a string
 STDERR
 
 cat > config.lua <<'LUA'
@@ -54,7 +54,7 @@ LUA
 expect_process 'T1.6: config.lua must define a global_config table' 1 \
     "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-global_config must be a table
+stx: error: global_config must be a table
 STDERR
 
 cat > config.lua <<'LUA'
@@ -63,7 +63,7 @@ LUA
 expect_process 'T1.7: an error raised by config.lua is reported' 1 \
     "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-Failed to load configuration: bad config
+stx: error: failed to load config.lua: bad config
 STDERR
 
 cp default-config.lua config.lua
@@ -72,7 +72,7 @@ rm program.lua
 expect_process 'T1.8: a missing program.lua is reported' 1 \
     env RPC_URL=http://127.0.0.1:9/unused "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(lua) error: Error loading program.lua: cannot open program.lua: No such file or directory
+stx: error: failed to load program.lua: cannot open program.lua: No such file or directory
 STDERR
 
 cat > program.lua <<'LUA'
@@ -81,7 +81,7 @@ LUA
 expect_process 'T1.9: a syntax error in program.lua is reported' 1 \
     env RPC_URL=http://127.0.0.1:9/unused "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(lua) error: Error loading program.lua: program.lua:1: <name> expected near '='
+stx: error: failed to load program.lua: program.lua:1: <name> expected near '='
 STDERR
 
 cat > program.lua <<'LUA'
@@ -90,7 +90,7 @@ LUA
 expect_process 'T1.10: an error while running program.lua is reported' 1 \
     env RPC_URL=http://127.0.0.1:9/unused "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(lua) error: Error running program.lua: load failed
+stx: error: failed to run program.lua: load failed
 STDERR
 
 cat > program.lua <<'LUA'
@@ -99,7 +99,7 @@ LUA
 expect_process 'T1.11: program.lua must return a table' 1 \
     env RPC_URL=http://127.0.0.1:9/unused "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: program.lua must return a table
+stx: error: program.lua must return a table
 STDERR
 
 cat > program.lua <<'LUA'
@@ -108,7 +108,7 @@ LUA
 expect_process 'T1.12: the returned table must hold a main function' 1 \
     env RPC_URL=http://127.0.0.1:9/unused "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: program.lua must return a table containing 'main = function() ... end'
+stx: error: program.lua must return a table containing 'main = function() ... end'
 STDERR
 
 cat > program.lua <<'LUA'
@@ -123,5 +123,5 @@ expect_process 'T1.13: an error in main keeps earlier output and exits 1' 1 \
     env RPC_URL=http://127.0.0.1:9/unused "$APP" <<'STDOUT' 3<<'STDERR'
 before the error
 STDOUT
-(lua) error: main failed
+stx: error: main failed
 STDERR

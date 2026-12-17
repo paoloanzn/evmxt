@@ -8,10 +8,11 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 test_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
 ROOT_DIR=$(CDPATH='' cd -- "$test_dir/.." && pwd -P)
 
-# Build the kernel unless APP names an already built one.
+# Build the kernel, with the headless UI backend (see 007-ui.sh), unless APP
+# names an already built one.
 # Cases load lua-lib from the checkout, so `zig build` also builds its extensions.
 if [ -z "${APP:-}" ]; then
-    (cd "$ROOT_DIR" && zig build >&2) || die 'Build failed.'
+    (cd "$ROOT_DIR" && zig build -Dui=headless >&2) || die 'Build failed.'
     APP=$ROOT_DIR/zig-out/bin/stx
 fi
 case $APP in /*) ;; *) die 'Set APP to the absolute path of the executable under test.' ;; esac

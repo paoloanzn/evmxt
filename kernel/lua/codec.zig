@@ -27,13 +27,13 @@
 
 const std = @import("std");
 const lua = @import("main.zig");
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Diagnostic = @import("../Diagnostic.zig");
 const Scratch = @import("../Scratch.zig");
 
 const Lua = lua.Lua;
 const Integer = lua.Integer;
 
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Error = Diagnostic.Error || Scratch.Error;
 
 /// A Lua class: the module that returns it and its name in that module.
 pub const Class = struct {
@@ -59,7 +59,7 @@ pub fn shape(comptime T: type) Shape {
 
 /// Read the input of operation `name` from the Op table at `op`, leaving the
 /// stack as it was. Slices in the result point into `s`.
-pub fn read(comptime T: type, name: []const u8, co: Lua, op: c_int, s: Scratch, message: *ErrorMessage) Error!T {
+pub fn read(comptime T: type, name: []const u8, co: Lua, op: c_int, s: Scratch, message: *Diagnostic) Error!T {
     comptime checkInput(T);
     const top = co.getTop();
     defer co.setTop(top);
@@ -94,7 +94,7 @@ pub fn read(comptime T: type, name: []const u8, co: Lua, op: c_int, s: Scratch, 
 /// table's fields, or is a string as `[:0]const u8`. A failure names the
 /// field by its `path`, as "<path>.<field> must be ...". Slices in the
 /// result point into `s`.
-pub fn readConfig(comptime T: type, comptime path: []const u8, co: Lua, index: c_int, s: Scratch, message: *ErrorMessage) Error!T {
+pub fn readConfig(comptime T: type, comptime path: []const u8, co: Lua, index: c_int, s: Scratch, message: *Diagnostic) Error!T {
     const top = co.getTop();
     defer co.setTop(top);
     const table = co.absIndex(index);
@@ -342,7 +342,7 @@ const TestObject = struct {
 
 /// Run `code`, which returns an Op table, and read its input as T, with
 /// `scratch` as the operation's scratch memory.
-fn testRead(comptime T: type, code: [:0]const u8, scratch: []u8, message: *ErrorMessage) !T {
+fn testRead(comptime T: type, code: [:0]const u8, scratch: []u8, message: *Diagnostic) !T {
     const gpa = testing.allocator;
     const vm = Lua.init(&gpa) orelse return error.OutOfMemory;
     defer vm.close();
@@ -355,32 +355,32 @@ fn testRead(comptime T: type, code: [:0]const u8, scratch: []u8, message: *Error
 
 test "read: void takes nil only" {
     var scratch: [64]u8 = undefined;
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     try testRead(void, "return {}", &scratch, &message);
-    try testing.expectError(error.OperationFailed, testRead(void, "return { data = 1 }", &scratch, &message));
+    try testing.expectError(error.Failed, testRead(void, "return { data = 1 }", &scratch, &message));
     try testing.expectEqualStrings("op does not accept data", message.text);
 }
 
 test "read: a parse type reads a string" {
     var scratch: [64]u8 = undefined;
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     try testing.expectEqual(TestKey{ .bytes = "ab".* }, try testRead(TestKey, "return { data = 'ab' }", &scratch, &message));
-    try testing.expectError(error.OperationFailed, testRead(TestKey, "return { data = 12 }", &scratch, &message));
+    try testing.expectError(error.Failed, testRead(TestKey, "return { data = 12 }", &scratch, &message));
     try testing.expectEqualStrings("op requires a key", message.text);
-    try testing.expectError(error.OperationFailed, testRead(TestKey, "return { data = 'abc' }", &scratch, &message));
+    try testing.expectError(error.Failed, testRead(TestKey, "return { data = 'abc' }", &scratch, &message));
     try testing.expectEqualStrings("invalid key", message.text);
 }
 
 test "read: a struct reads a table by field name" {
     var scratch: [64]u8 = undefined;
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     const value = try testRead(TestObject, "return { data = { limit = 7, flag = true, fee = 'xyz', note = 'hi' } }", &scratch, &message);
     try testing.expectEqual(7, value.limit);
     try testing.expect(value.flag);
     try testing.expectEqualStrings("xyz", &value.fee);
     try testing.expectEqualStrings("hi", value.note);
 
-    try testing.expectError(error.OperationFailed, testRead(TestObject, "return { data = 'x' }", &scratch, &message));
+    try testing.expectError(error.Failed, testRead(TestObject, "return { data = 'x' }", &scratch, &message));
     try testing.expectEqualStrings("op requires a Test object", message.text);
     const bad = [_][:0]const u8{
         "return { data = { limit = -1, flag = true, fee = 'xyz', note = '' } }",
@@ -390,7 +390,7 @@ test "read: a struct reads a table by field name" {
         "return { data = { limit = 1, flag = true, fee = 'xyz' } }",
     };
     for (bad) |code| {
-        try testing.expectError(error.OperationFailed, testRead(TestObject, code, &scratch, &message));
+        try testing.expectError(error.Failed, testRead(TestObject, code, &scratch, &message));
         try testing.expectEqualStrings("invalid Test object", message.text);
     }
 }
@@ -421,7 +421,7 @@ test "readConfig: defaults, nested tables and named failures" {
     defer vm.close();
     var scratch: [256]u8 = undefined;
     var scratch_owner: std.heap.FixedBufferAllocator = .init(&scratch);
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
 
     try testing.expect(vm.loadString("return { a = { url = 'http://a', retries = 5 }, other = 1 }") and vm.pcall(0, 1));
     const config = try readConfig(Config, "global_config", vm, -1, .init(&scratch_owner), &message);
@@ -439,7 +439,7 @@ test "readConfig: defaults, nested tables and named failures" {
     };
     for (bad) |case| {
         try testing.expect(vm.loadString(case[0]) and vm.pcall(0, 1));
-        try testing.expectError(error.OperationFailed, readConfig(Config, "global_config", vm, -1, .init(&scratch_owner), &message));
+        try testing.expectError(error.Failed, readConfig(Config, "global_config", vm, -1, .init(&scratch_owner), &message));
         try testing.expectEqualStrings(case[1], message.text);
     }
 }

@@ -58,10 +58,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install system packages
-        # The wallet extension links libsecret for the Linux keychain.
+        # The wallet extension links libsecret for the Linux keychain. SDL
+        # builds against the X11 headers; it loads X11 itself at run time.
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev
+          sudo apt-get install -y libsecret-1-dev libx11-dev libxext-dev
 
       - name: Install Zig
         run: |
@@ -77,15 +78,20 @@ jobs:
           path: ~/.cache/zig/p
           key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
 
-      - name: Build the kernel and the extensions
+      - name: Build the desktop kernel
         run: zig build -Doptimize=${{ matrix.optimize }}
+
+      - name: Build the kernel and the extensions for tests
+        # The headless UI backend prints windows instead of drawing them
+        # (tests/007-ui.sh).
+        run: zig build -Dui=headless -Doptimize=${{ matrix.optimize }}
 
       - name: Check that lua-lib/protocol.lua is up to date
         # zig build writes it from kernel/protocol.zig; commit the result.
         run: git diff --exit-code -- lua-lib/protocol.lua
 
       - name: Run the unit tests
-        run: zig build test -Doptimize=${{ matrix.optimize }} --summary all
+        run: zig build test -Dui=headless -Doptimize=${{ matrix.optimize }} --summary all
 
       - name: Run the black-box tests
         if: matrix.optimize != 'ReleaseSafe'

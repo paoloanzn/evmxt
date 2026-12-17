@@ -1,62 +1,72 @@
-//! Runs program.lua against a Machine, usually a `Set` of one Machine per
-//! chain: its `main` function is a coroutine
-//! that asks for work by yielding one table at a time (see lua-lib/ops.lua):
+//! Runs program.lua, and the windows it opens, against a Machine, usually a
+//! `Set` of one Machine per chain.
+//!
+//! Lua asks the kernel for work by yielding one table at a time from a
+//! coroutine (see lua-lib/ops.lua and lua-lib/ui/window.lua):
 //!
 //! - an Op is sent, and its response is passed back to Lua as the result of
 //!   `coroutine.yield`;
 //! - `{ async = op }` sends the Op and passes back a promise,
-//!   `{ promise = n }`, without waiting for it;
-//! - a promise waits for its Op and passes back that response.
+//!   `{ promise = n }`, without waiting for it; with `tag`, its response
+//!   comes back later as an event `{ kind = "op", id = tag, value = ... }`
+//!   instead (a window's effect);
+//! - a promise waits for its Op and passes back that response;
+//! - `{ open = path, props = table }` opens the window file at `path`;
+//! - `{ close = true }`, from a window, closes it.
 //!
-//! Two threads share the work. The main thread runs Lua: it reads each sent
-//! Op's input out of Lua (kernel/lua/codec.zig) and sends it on the
-//! `requests` channel. The op thread runs the Ops on the Machine one at a
-//! time, in send order, and sends each outcome on the `results` channel. The
-//! main thread then pushes the result into Lua. Only the op thread touches
-//! the Machine, and only the main thread touches Lua. The two channels are
-//! all they share.
+//! Threads share the work, each with one job:
 //!
-//! Bad Op data stops the program when the Op is sent. A failed Op stops the
-//! op thread, so no later Op runs, and the main thread stops the program at
-//! its next send or wait. Ops still queued when main returns run before the
-//! program ends.
+//! - the main thread is the UI (kernel/ui): it draws windows and reads
+//!   input, as some systems require of the main thread;
+//! - the program thread runs program.lua's `main`;
+//! - each window runs its own Lua state on its own thread;
+//! - the op thread runs every Op on the Machine, one at a time.
+//!
+//! Each Lua state talks to the op thread over its own lane: a `requests`
+//! channel of Ops read out of Lua (kernel/lua/codec.zig) and a `results`
+//! channel of their outcomes. The op thread takes Ops from the lanes in
+//! turn, so each lane's Ops run in its send order. Only the op thread
+//! touches the Machine, and only a Lua state's own thread touches it.
+//!
+//! Every failure is a Diagnostic (kernel/Diagnostic.zig) recorded in the
+//! run's Outcome. Today every failure is fatal: bad Op data, a failed Op or
+//! a Lua error stops the whole run, and no later Op runs. Ops still queued
+//! when `main` returns, or a window closes, run before it ends.
 
 const std = @import("std");
 const codec = @import("lua/codec.zig");
 const datastruct = @import("datastruct/main.zig");
+const feed = @import("feed.zig");
 const lua = @import("lua/main.zig");
+const ui = @import("ui/main.zig");
 
-const ErrorMessage = @import("ErrorMessage.zig");
+const Diagnostic = @import("Diagnostic.zig");
 const Lua = lua.Lua;
 const Scratch = @import("Scratch.zig");
+const Signal = datastruct.Signal;
 const Static = @import("Static.zig");
 
 const program_path = "program.lua";
 
-/// The main thread copies each operation out of Lua into this ring, and the
-/// op thread frees the copy once the operation has run.
+/// Each Lua state copies its Ops out of Lua into this ring of its lane, and
+/// the op thread frees each copy once the Op has run.
 const request_ring_size = 1024 * 1024;
 
-/// The op thread runs each operation in a frame of this ring (its working
-/// memory and reply), and the main thread frees it once the result is in Lua.
+/// The op thread runs each Op in a frame of this ring (its working memory
+/// and reply), and the Lua state frees it once the result is in Lua.
 const result_ring_size = 3 * 1024 * 1024;
 
-/// Print one error line to stderr.
-pub fn printError(io: std.Io, comptime format: []const u8, args: anytype) void {
-    var buffer: [256]u8 = undefined;
-    var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
-    writer.interface.print(format ++ "\n", args) catch return;
-    writer.interface.flush() catch return;
-}
-
-/// How many Ops can be sent and not yet back in Lua at once.
+/// How many Ops one Lua state can have sent and not yet back in Lua.
 const max_pending = 64;
 
-/// What operations fail with: a message, or scratch memory running out.
-pub const Error = ErrorMessage.Error || Scratch.Error;
+/// The most UI events a window hands its `update` at once.
+const max_batch = 64;
 
-/// The runtime for one Machine: a type that owns the operations' state and
-/// services, and declares
+/// What operations fail with: a Diagnostic, or scratch memory running out.
+pub const Error = Diagnostic.Error || Scratch.Error;
+
+/// The runtime for one Machine and one UI Backend. A Machine is a type that
+/// owns the operations' state and services, and declares
 ///
 /// - `Operation`, an enum(u8) of its operations, valued by dispatch index
 ///   (in a Set's member, by order from 0);
@@ -64,7 +74,7 @@ pub const Error = ErrorMessage.Error || Scratch.Error;
 ///   Operation) type`, each operation's input and result, which
 ///   kernel/lua/codec.zig reads from and pushes to Lua;
 /// - `fn execute(*Machine, comptime op: Operation, *const Request(op),
-///   Scratch, *ErrorMessage) Error!Result(op)`, which runs one;
+///   Scratch, *Diagnostic) Error!Result(op)`, which runs one;
 /// - `Config`, its settings from config.lua, a struct whose fields all have
 ///   defaults (see `codec.readConfig`);
 /// - `fn init(*Machine, std.mem.Allocator, Static, std.Io, *const
@@ -72,8 +82,11 @@ pub const Error = ErrorMessage.Error || Scratch.Error;
 ///   deinit(*Machine) void`.
 ///
 /// Optionally, `static_size: usize`, the most Static memory `init` takes
-/// (default 0). A Set's member also declares `name`, a string.
-pub fn Runtime(comptime Machine: type) type {
+/// (default 0), and `fn attach(*Machine, *feed.Registry) void`, called
+/// after `init` when the Machine writes feeds (default: it writes none). A
+/// Set's member also declares `name`, a string. The Backend is described in
+/// kernel/ui/main.zig.
+pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
     comptime checkMachine(Machine);
     return struct {
         pub const Operation = Machine.Operation;
@@ -85,16 +98,20 @@ pub fn Runtime(comptime Machine: type) type {
         /// What an Op returned. Slices point into its scratch, the result frame.
         pub const Result = Union(Machine.Result);
 
-        /// Read Ops, from the main thread to the op thread.
         const Requests = datastruct.Channel(Request);
-
-        /// What each Op returned, from the op thread back to the main thread.
         const Results = datastruct.Channel(Error!Result);
+
+        const Ui = ui.Thread(Backend);
+        pub const UiConfig = Ui.Config;
+
+        /// The program's lane, then one per window slot.
+        const lane_count = 1 + ui.max_windows;
 
         /// The static region, reserved in the program image (.bss). Pages
         /// that are never touched cost nothing.
-        const static_size = request_ring_size + result_ring_size +
-            if (@hasDecl(Machine, "static_size")) Machine.static_size else 0;
+        const static_size = lane_count * (request_ring_size + result_ring_size + 2 * max_pending * @sizeOf(Results.Item)) +
+            (if (@hasDecl(Machine, "static_size")) Machine.static_size else 0) +
+            Ui.static_size + @sizeOf(feed.Registry) + ui.max_windows * @sizeOf(ui.View.Builder) + 64 * 1024;
         var static_region: [static_size]u8 align(std.heap.page_size_min) = undefined;
 
         fn Union(comptime Payload: anytype) type {
@@ -110,13 +127,13 @@ pub fn Runtime(comptime Machine: type) type {
 
         /// Read the input of `op` from the Op table at `index`, leaving the
         /// stack as it was.
-        fn read(op: Operation, co: Lua, index: c_int, s: Scratch, message: *ErrorMessage) Error!Request {
+        fn read(op: Operation, co: Lua, index: c_int, s: Scratch, message: *Diagnostic) Error!Request {
             return switch (op) {
                 inline else => |tag| @unionInit(Request, @tagName(tag), try codec.read(Machine.Request(tag), @tagName(tag), co, index, s, message)),
             };
         }
 
-        fn execute(machine: *Machine, request: *const Request, s: Scratch, message: *ErrorMessage) Error!Result {
+        fn execute(machine: *Machine, request: *const Request, s: Scratch, message: *Diagnostic) Error!Result {
             return switch (request.*) {
                 inline else => |*input, tag| @unionInit(Result, @tagName(tag), try machine.execute(tag, input, s, message)),
             };
@@ -135,10 +152,55 @@ pub fn Runtime(comptime Machine: type) type {
             std.crypto.secureZero(u8, std.mem.asBytes(value));
         }
 
-        /// Run program.lua; false if loading it, an operation or main fails.
-        pub fn run(io: std.Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, config: Machine.Config) bool {
+        /// One Lua state's channels to the op thread.
+        const Lane = struct {
+            requests: Requests,
+            results: Results,
+            /// Woken when a result is sent on this lane.
+            consumer: *Signal,
+        };
+
+        /// What every thread of one run shares.
+        const Shared = struct {
+            io: std.Io,
+            gpa: std.mem.Allocator,
+            outcome: Diagnostic.Outcome = .{},
+            machine: *Machine,
+            lanes: [lane_count]Lane,
+            /// Wakes the op thread: an Op on any lane, or the end.
+            op_signal: Signal = .{},
+            /// Set when every Lua state is done: the op thread may end.
+            ops_done: std.atomic.Value(bool) = .init(false),
+            program_done: std.atomic.Value(bool) = .init(false),
+            /// The program's lane wakes nobody: its thread waits on the channel.
+            program_signal: Signal = .{},
+            ui: *Ui,
+            feeds: *feed.Registry,
+            builders: *[ui.max_windows]ui.View.Builder,
+
+            /// Record a failure and stop the run.
+            fn fail(s: *Shared, d: *const Diagnostic) void {
+                if (s.outcome.record(d)) s.stop();
+            }
+
+            /// Wake every thread so that it sees the run stopped. Channels
+            /// close, so a thread waiting on one returns.
+            fn stop(s: *Shared) void {
+                for (&s.lanes) |*lane| {
+                    lane.requests.close(s.io);
+                    lane.results.close(s.io);
+                }
+                s.op_signal.notify(s.io);
+                s.ui.signal.notify(s.io);
+                for (s.ui.windows) |*w| w.signal.notify(s.io);
+            }
+        };
+
+        /// Run program.lua; false if loading it, an operation, a window or
+        /// main fails.
+        pub fn run(io: std.Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, config: Machine.Config, ui_config: UiConfig) bool {
             const vm = Lua.init(&gpa) orelse {
-                printError(io, "(c) error: Failed to create Lua state", .{});
+                Diagnostic.print(io, "failed to create a Lua state", .{});
                 return false;
             };
             defer vm.close();
@@ -146,154 +208,230 @@ pub fn Runtime(comptime Machine: type) type {
 
             const co = vm.newThread();
             if (!co.loadFile(program_path)) {
-                printError(io, "(lua) error: Error loading {s}: {s}", .{ program_path, co.toString(-1) orelse "(null)" });
+                Diagnostic.print(io, "failed to load {s}: {s}", .{ program_path, co.toString(-1) orelse "(null)" });
                 return false;
             }
             if (!co.pcall(0, 1)) {
-                printError(io, "(lua) error: Error running {s}: {s}", .{ program_path, co.toString(-1) orelse "(null)" });
+                Diagnostic.print(io, "failed to run {s}: {s}", .{ program_path, co.toString(-1) orelse "(null)" });
                 return false;
             }
             // lua_stack = [{main}]
             if (!co.isTable(-1)) {
-                printError(io, "(c) error: {s} must return a table", .{program_path});
+                Diagnostic.print(io, "{s} must return a table", .{program_path});
                 return false;
             }
             _ = co.getField(-1, "main");
             co.remove(-2);
             // lua_stack = [main]
             if (!co.isFunction(-1)) {
-                printError(io, "(c) error: {s} must return a table containing " ++
-                    "'main = function() ... end'", .{program_path});
+                Diagnostic.print(io, "{s} must return a table containing 'main = function() ... end'", .{program_path});
                 return false;
             }
 
             // Everything sized once comes from static memory, before the first Op.
             var static_owner: std.heap.FixedBufferAllocator = .init(&static_region);
             const static: Static = .init(&static_owner);
+            const feeds = &(static.alloc(feed.Registry, 1) catch return staticFull(io))[0];
+            feeds.* = .{};
             var machine: Machine = undefined;
             machine.init(gpa, static, io, environ, config) catch return staticFull(io);
             defer machine.deinit();
+            if (@hasDecl(Machine, "attach")) machine.attach(feeds);
 
-            var executor: Executor = .{ .io = io, .machine = &machine, .requests = undefined, .results = undefined };
-            const requests = static.alloc(Requests.Item, max_pending) catch return staticFull(io);
-            const results = static.alloc(Results.Item, max_pending) catch return staticFull(io);
-            executor.requests = .init(static.alignedAlloc(u8, datastruct.Ring.alignment, request_ring_size) catch return staticFull(io), requests);
-            executor.results = .init(static.alignedAlloc(u8, datastruct.Ring.alignment, result_ring_size) catch return staticFull(io), results);
+            var the_ui: Ui = undefined;
+            the_ui.init(static, io, ui_config, feeds) catch return staticFull(io);
+            defer the_ui.deinit();
+
+            var shared: Shared = .{
+                .io = io,
+                .gpa = gpa,
+                .machine = &machine,
+                .lanes = undefined,
+                .ui = &the_ui,
+                .feeds = feeds,
+                .builders = &(static.alloc([ui.max_windows]ui.View.Builder, 1) catch return staticFull(io))[0],
+            };
+            var items: [lane_count]struct { requests: []Requests.Item, results: []Results.Item } = undefined;
+            for (&shared.lanes, &items, 0..) |*lane, *item, i| {
+                const requests = static.alloc(Requests.Item, max_pending) catch return staticFull(io);
+                const results = static.alloc(Results.Item, max_pending) catch return staticFull(io);
+                item.* = .{ .requests = requests, .results = results };
+                lane.* = .{
+                    .requests = .init(static.alignedAlloc(u8, datastruct.Ring.alignment, request_ring_size) catch return staticFull(io), requests),
+                    .results = .init(static.alignedAlloc(u8, datastruct.Ring.alignment, result_ring_size) catch return staticFull(io), results),
+                    .consumer = if (i == 0) &shared.program_signal else &the_ui.windows[i - 1].signal,
+                };
+            }
             // Requests and results can hold private keys.
-            defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(requests));
-            defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(results));
+            defer for (&items) |*item| {
+                std.crypto.secureZero(u8, std.mem.sliceAsBytes(item.requests));
+                std.crypto.secureZero(u8, std.mem.sliceAsBytes(item.results));
+            };
 
-            var op_thread = io.concurrent(Executor.loop, .{&executor}) catch {
-                printError(io, "(c) error: Failed to start the op thread", .{});
+            var op_thread = io.concurrent(opLoop, .{&shared}) catch {
+                Diagnostic.print(io, "failed to start the op thread", .{});
                 return false;
             };
-            defer executor.shutdown(&op_thread);
+            var client: Client = .init(&shared, vm, &shared.lanes[0], null);
+            var program_thread = io.concurrent(programMain, .{ &shared, &client, co }) catch {
+                Diagnostic.print(io, "failed to start the program thread", .{});
+                shared.ops_done.store(true, .release);
+                shared.op_signal.notify(io);
+                op_thread.await(io);
+                return false;
+            };
 
-            // The table of responses waiting for main, kept in the registry (see Program).
-            vm.createTable(0, 0);
-            var program: Program = .{ .co = co, .executor = &executor, .responses = vm.ref() };
+            the_ui.run(&shared, windowMain, &shared.program_done, &shared.outcome);
 
-            // Resume main until it returns or fails. Each yield must be one table.
-            var nargs: c_int = 0;
+            program_thread.await(io);
+            shared.ops_done.store(true, .release);
+            shared.op_signal.notify(io);
+            op_thread.await(io);
+            return shared.outcome.finish(io);
+        }
+
+        /// The program thread: run main, then wait for its queued Ops.
+        fn programMain(s: *Shared, client: *Client, co: Lua) void {
+            defer {
+                s.program_done.store(true, .release);
+                s.ui.signal.notify(s.io);
+            }
+            _ = client.drive(co, 0) catch return;
+            client.drain() catch return;
+        }
+
+        /// The op thread: the only code that touches the Machine. It takes
+        /// one Op at a time from the lanes in turn, until every Lua state is
+        /// done or an Op fails.
+        fn opLoop(s: *Shared) void {
+            const io = s.io;
+            var message: Diagnostic = .{};
+            var next: usize = 0;
             while (true) {
-                var nresults: c_int = 0;
-                switch (co.@"resume"(nargs, &nresults)) {
-                    // The Ops still queued run before the program ends.
-                    .ok => {
-                        while (program.received < program.sent) _ = program.collect(true) catch return false;
-                        return true;
-                    },
-                    .yield => {
-                        if (nresults != 1) {
-                            printError(io, "(c) error: Unexpected number of yielded values: {d}", .{nresults});
-                            return false;
-                        }
-                        program.yielded() catch return false;
-                        nargs = 1;
-                    },
-                    else => {
-                        printError(io, "(lua) error: {s}", .{co.toString(-1) orelse "(null)"});
-                        return false;
-                    },
+                const seen = s.op_signal.seen();
+                if (s.outcome.isStopped()) return;
+                var ran = false;
+                for (0..lane_count) |k| {
+                    const index = (next + k) % lane_count;
+                    const lane = &s.lanes[index];
+                    var request = (lane.requests.tryReceive(io) catch continue) orelse continue;
+                    defer wipe(&request.value);
+                    var frame = lane.results.begin(io) catch return;
+                    const outcome = execute(s.machine, &request.value, .init(&frame.bump), &message) catch |err| switch (err) {
+                        error.ScratchFull => message.fail("{t} needs more than {d} KiB of scratch memory", .{ request.value, lane.results.ring.frame_size >> 10 }),
+                        else => |other| other,
+                    };
+                    lane.requests.release(io, &request);
+                    // A failed Op stops the run: nothing after it runs.
+                    _ = outcome catch {
+                        s.fail(&message);
+                        return;
+                    };
+                    lane.results.send(io, &frame, outcome) catch return;
+                    lane.consumer.notify(io);
+                    next = index + 1;
+                    ran = true;
+                    break;
                 }
+                if (ran) continue;
+                if (s.ops_done.load(.acquire)) return;
+                s.op_signal.wait(io, seen);
             }
         }
 
-        /// The op thread: the only code that touches the Machine.
-        const Executor = struct {
-            io: std.Io,
-            machine: *Machine,
-            message: ErrorMessage = .{},
-            /// The op thread frees each read Op once it has run.
-            requests: Requests,
-            /// The op thread runs each Op in a frame of this channel; the
-            /// main thread frees it once the result is in Lua.
-            results: Results,
+        const Stop = error{Stop};
 
-            /// Run Ops in send order until the program stops or an Op fails.
-            fn loop(e: *Executor) void {
-                while (e.requests.receive(e.io)) |next| {
-                    var request = next;
-                    defer wipe(&request.value);
-                    // Ops still queued when the program stops do not run.
-                    if (e.requests.isClosed()) return;
-                    var frame = e.results.begin(e.io) catch return;
-                    const outcome = execute(e.machine, &request.value, .init(&frame.bump), &e.message) catch |err| switch (err) {
-                        error.ScratchFull => e.message.fail("{t} needs more than {d} KiB of scratch memory", .{ request.value, e.results.ring.frame_size >> 10 }),
-                        else => |other| other,
-                    };
-                    e.requests.release(e.io, &request);
-                    e.results.send(e.io, &frame, outcome) catch return;
-                    // Nothing after a failed Op runs.
-                    _ = outcome catch return;
-                } else |_| {}
-            }
-
-            /// Let the op thread finish the Op it is running, skip the rest,
-            /// and wait for it to exit.
-            fn shutdown(e: *Executor, op_thread: *std.Io.Future(void)) void {
-                e.requests.close(e.io);
-                e.results.close(e.io);
-                op_thread.await(e.io);
-            }
-        };
-
-        /// The main thread's side of one run of main: sending Ops, and
-        /// moving their responses into Lua. A promise is the position of its
-        /// Op in send order, counted from 1.
-        const Program = struct {
-            co: Lua,
-            executor: *Executor,
-            /// Registry reference to the table of responses main has not
-            /// taken yet, keyed by promise.
+        /// One Lua state's side of its lane: it resumes coroutines, sends
+        /// the Ops they yield, and moves results back into Lua. A promise
+        /// is the position of its Op in this lane's send order, from 1.
+        const Client = struct {
+            s: *Shared,
+            vm: Lua,
+            lane: *Lane,
+            /// The window this state runs, or null for the program.
+            window: ?*ui.Window,
+            /// Registry references: responses main has not taken yet, by
+            /// promise; the tags of Ops sent as effects, by promise; and
+            /// the effects' responses, as a list of events.
             responses: c_int,
-            /// Ops sent so far.
+            tags: c_int,
+            effects: c_int,
+            effect_count: lua.Integer = 0,
             sent: lua.Integer = 0,
-            /// Responses moved into Lua: promises 1 to `received`.
             received: lua.Integer = 0,
-            /// Why an Op's input was refused.
-            message: ErrorMessage = .{},
+            /// The window asked to close.
+            closing: bool = false,
+            message: Diagnostic = .{},
 
-            const Stop = error{Stop};
+            fn init(s: *Shared, vm: Lua, lane: *Lane, window: ?*ui.Window) Client {
+                vm.createTable(0, 0);
+                const responses = vm.ref();
+                vm.createTable(0, 0);
+                const tags = vm.ref();
+                vm.createTable(0, 0);
+                const effects = vm.ref();
+                return .{ .s = s, .vm = vm, .lane = lane, .window = window, .responses = responses, .tags = tags, .effects = effects };
+            }
 
-            /// Print why the program stops, as one "(c) error:" line.
-            fn fail(p: *Program, comptime format: []const u8, args: anytype) Stop {
-                printError(p.executor.io, "(c) error: " ++ format, args);
+            /// Stop the run with this message.
+            fn fail(c: *Client, comptime format: []const u8, args: anytype) Stop {
+                c.message.set(format, args);
+                c.s.fail(&c.message);
                 return error.Stop;
             }
 
-            /// Handle the table main yielded, on top of the stack, and
-            /// replace it with what main receives.
-            fn yielded(p: *Program) Stop!void {
-                const co = p.co;
-                if (!co.isTable(-1)) return p.fail("yielded value must be table", .{});
+            /// Stop the run with the message already in `message`.
+            fn failed(c: *Client) Stop {
+                c.s.fail(&c.message);
+                return error.Stop;
+            }
+
+            /// Resume `co` with the `nargs` values on its stack until it
+            /// returns, handling what it yields. Returns how many values it
+            /// returned, left on its stack.
+            fn drive(c: *Client, co: Lua, nargs: c_int) Stop!c_int {
+                var n = nargs;
+                while (true) {
+                    var nresults: c_int = 0;
+                    switch (co.@"resume"(n, &nresults)) {
+                        .ok => return nresults,
+                        .yield => {
+                            if (nresults != 1) return c.fail("unexpected number of yielded values: {d}", .{nresults});
+                            try c.yielded(co);
+                            n = 1;
+                        },
+                        else => return c.fail("{s}", .{co.toString(-1) orelse "a Lua error that is not a string"}),
+                    }
+                }
+            }
+
+            /// Wait for every Op sent so far.
+            fn drain(c: *Client) Stop!void {
+                while (c.received < c.sent) _ = try c.collect(true);
+            }
+
+            /// Handle the table `co` yielded, on top of its stack, and
+            /// replace it with what the coroutine receives.
+            fn yielded(c: *Client, co: Lua) Stop!void {
+                if (!co.isTable(-1)) return c.fail("yielded value must be a table", .{});
                 if (co.rawGetField(-1, "async") != .nil) {
                     // lua_stack = [yielded, operation]
-                    if (!co.isTable(-1)) return p.fail("async value must be table", .{});
-                    try p.send();
+                    if (!co.isTable(-1)) return c.fail("async value must be a table", .{});
+                    try c.send(co);
+                    co.pop(1);
+                    if (co.rawGetField(-1, "tag") != .nil) {
+                        // An effect: its response comes back as an event.
+                        c.vm.pushRef(c.tags);
+                        co.xmove(c.vm, 1);
+                        c.vm.rawSetIndex(-2, c.sent);
+                        c.vm.pop(1);
+                        co.pushNil();
+                        co.replace(-2);
+                        return;
+                    }
                     co.pop(1);
                     co.createTable(0, 1);
-                    co.pushInteger(p.sent);
+                    co.pushInteger(c.sent);
                     co.setField(-2, "promise");
                     co.replace(-2);
                     return;
@@ -301,86 +439,327 @@ pub fn Runtime(comptime Machine: type) type {
                 co.pop(1);
                 if (co.rawGetField(-1, "promise") != .nil) {
                     // lua_stack = [promise, n]
-                    const n = if (co.isInteger(-1)) co.toInteger(-1).? else return p.fail("promise value must be an integer", .{});
+                    const n = if (co.isInteger(-1)) co.toInteger(-1).? else return c.fail("promise value must be an integer", .{});
                     co.pop(1);
-                    if (n < 1 or n > p.sent) return p.fail("Unknown promise", .{});
-                    return p.take(n);
+                    if (n < 1 or n > c.sent) return c.fail("unknown promise", .{});
+                    return c.take(co, n);
+                }
+                co.pop(1);
+                if (co.rawGetField(-1, "open") != .nil) {
+                    try c.open(co);
+                    co.pop(1);
+                    co.pushBoolean(true);
+                    co.replace(-2);
+                    return;
+                }
+                co.pop(1);
+                if (co.rawGetField(-1, "close") != .nil) {
+                    co.pop(1);
+                    if (c.window == null) return c.fail("only a window can close itself", .{});
+                    c.closing = true;
+                    co.pushNil();
+                    co.replace(-2);
+                    return;
                 }
                 co.pop(1);
                 // An Op sent without async: wait for it at once.
-                try p.send();
-                return p.take(p.sent);
+                try c.send(co);
+                return c.take(co, c.sent);
+            }
+
+            /// Open the window file named by the yielded table's `open`,
+            /// on top of the stack, with its `props`.
+            fn open(c: *Client, co: Lua) Stop!void {
+                const path = co.stringAt(-1) orelse return c.fail("open value must be the path of a window file", .{});
+                const w = c.s.ui.request(path) orelse return c.fail("cannot open {s}: {d} windows are open, or its path is too long", .{ path, ui.max_windows });
+                _ = co.rawGetField(-2, "props");
+                defer co.pop(1);
+                w.writeProps(co, -1, &c.message) catch {
+                    w.state.store(.free, .release);
+                    return c.failed();
+                };
+                c.s.ui.submit(w);
             }
 
             /// The operation of the Op table at `index`.
-            fn operation(p: *Program, index: c_int) Stop!Operation {
-                const co = p.co;
+            fn operation(c: *Client, co: Lua, index: c_int) Stop!Operation {
                 _ = co.getField(index, "index");
                 defer co.pop(1);
-                const value = if (co.isInteger(-1)) co.toInteger(-1).? else return p.fail("Op.index must be an integer", .{});
-                return std.enums.fromInt(Operation, value) orelse p.fail("Unknown operation index", .{});
+                const value = if (co.isInteger(-1)) co.toInteger(-1).? else return c.fail("Op.index must be an integer", .{});
+                return std.enums.fromInt(Operation, value) orelse c.fail("unknown operation index", .{});
             }
 
             /// Read the Op table on top of the stack and queue it, leaving
             /// the stack as it was.
-            fn send(p: *Program) Stop!void {
-                const co = p.co;
-                const e = p.executor;
-                const op = try p.operation(-1);
+            fn send(c: *Client, co: Lua) Stop!void {
+                const io = c.s.io;
+                const lane = c.lane;
+                const op = try c.operation(co, -1);
                 // Collect what is done, so that a failed Op stops the program here.
-                while (try p.collect(false)) {}
+                while (try c.collect(false)) {}
                 // Wait for room for the request.
                 var frame = while (true) {
-                    if (p.sent - p.received < max_pending) if (e.requests.tryBegin()) |frame| break frame;
-                    _ = try p.collect(true);
+                    if (c.sent - c.received < max_pending) if (lane.requests.tryBegin()) |frame| break frame;
+                    _ = try c.collect(true);
                 };
-
-                var request = read(op, co, -1, .init(&frame.bump), &p.message) catch |err| return switch (err) {
-                    error.OperationFailed => p.fail("{s}", .{p.message.text}),
-                    error.ScratchFull => p.fail("{t} needs more than {d} KiB of scratch memory", .{ op, e.requests.ring.frame_size >> 10 }),
+                var request = read(op, co, -1, .init(&frame.bump), &c.message) catch |err| return switch (err) {
+                    error.Failed => c.failed(),
+                    error.ScratchFull => c.fail("{t} needs more than {d} KiB of scratch memory", .{ op, lane.requests.ring.frame_size >> 10 }),
                 };
                 defer wipe(&request);
-                e.requests.send(e.io, &frame, request) catch return p.fail("The op thread stopped", .{});
-                p.sent += 1;
+                lane.requests.send(io, &frame, request) catch return c.fail("the op thread stopped", .{});
+                c.sent += 1;
+                c.s.op_signal.notify(io);
             }
 
             /// Push the response to promise `n`, after waiting for it, in
             /// place of the value on top of the stack. A promise resolves once.
-            fn take(p: *Program, n: lua.Integer) Stop!void {
-                const co = p.co;
-                while (p.received < n) _ = try p.collect(true);
-                co.pushRef(p.responses);
-                if (co.rawGetIndex(-1, n) == .nil) return p.fail("Promise already resolved", .{});
-                // lua_stack = [yielded, responses, response]
-                co.pushNil();
-                co.rawSetIndex(-3, n);
-                co.replace(-3);
-                co.pop(1);
+            fn take(c: *Client, co: Lua, n: lua.Integer) Stop!void {
+                while (c.received < n) _ = try c.collect(true);
+                c.vm.pushRef(c.responses);
+                if (c.vm.rawGetIndex(-1, n) == .nil) return c.fail("promise already resolved, or sent as an effect", .{});
+                // vm stack = [responses, response]
+                c.vm.pushNil();
+                c.vm.rawSetIndex(-3, n);
+                c.vm.xmove(co, 1);
+                c.vm.pop(1);
+                co.replace(-2);
             }
 
-            /// Move the next finished Op's response into the responses table
-            /// and free its frame, waiting for it if `wait`. Returns false
-            /// when none was ready. A failed Op stops the program.
-            fn collect(p: *Program, wait: bool) Stop!bool {
-                const co = p.co;
-                const e = p.executor;
+            /// Move the next finished Op's response into Lua and free its
+            /// frame, waiting for it if `wait`. Returns false when none was
+            /// ready. A failed Op has stopped the run.
+            fn collect(c: *Client, wait: bool) Stop!bool {
+                const io = c.s.io;
+                const lane = c.lane;
                 const next: ?Results.Item = if (wait)
-                    e.results.receive(e.io) catch return p.fail("The op thread stopped", .{})
+                    lane.results.receive(io) catch return c.fail("the op thread stopped", .{})
                 else
-                    e.results.tryReceive(e.io) catch return p.fail("The op thread stopped", .{});
+                    lane.results.tryReceive(io) catch return c.fail("the op thread stopped", .{});
                 var done = next orelse return false;
-                var result = done.value catch return p.fail("{s}", .{e.message.text});
-                p.received += 1;
-                co.pushRef(p.responses);
-                push(co, &result);
-                co.rawSetIndex(-2, p.received);
-                co.pop(1);
+                var result = done.value catch return c.fail("the op thread stopped", .{});
+                c.received += 1;
+                const vm = c.vm;
+                vm.pushRef(c.tags);
+                if (vm.rawGetIndex(-1, c.received) == .nil) {
+                    vm.pop(2);
+                    vm.pushRef(c.responses);
+                    push(vm, &result);
+                    vm.rawSetIndex(-2, c.received);
+                    vm.pop(1);
+                } else {
+                    // vm stack = [tags, tag]: an effect's response becomes an event.
+                    vm.pushNil();
+                    vm.rawSetIndex(-3, c.received);
+                    vm.pushRef(c.effects);
+                    vm.createTable(0, 3);
+                    vm.pushString("op");
+                    vm.setField(-2, "kind");
+                    vm.pushValue(-3);
+                    vm.setField(-2, "id");
+                    push(vm, &result);
+                    vm.setField(-2, "value");
+                    c.effect_count += 1;
+                    vm.rawSetIndex(-2, c.effect_count);
+                    vm.pop(3);
+                }
                 wipe(&done.value);
-                e.results.release(e.io, &done);
+                lane.results.release(io, &done);
                 return true;
             }
         };
+
+        /// A window's Lua thread: load its file, then run `init`, `view`
+        /// and, for each batch of events, `update` and `view`.
+        fn windowMain(s: *Shared, slot: u32) void {
+            const w = &s.ui.windows[slot];
+            w.state.store(.starting, .release);
+            defer {
+                w.state.store(.finished, .release);
+                s.ui.signal.notify(s.io);
+            }
+            const vm = Lua.init(&s.gpa) orelse {
+                s.outcome.fail("failed to create a Lua state for {s}", .{w.pathText()});
+                s.stop();
+                return;
+            };
+            defer vm.close();
+            vm.openLibs();
+            lua.ui.install(vm, &s.builders[slot]);
+            var client: Client = .init(s, vm, &s.lanes[1 + slot], w);
+            runWindow(&client, w) catch {};
+            // Whatever happens, its Ops are back before its lane is reused.
+            if (!s.outcome.isStopped()) client.drain() catch {};
+        }
+
+        /// The window file's table and its state, as registry references.
+        const Refs = struct { window: c_int, state: c_int };
+
+        fn runWindow(c: *Client, w: *ui.Window) Stop!void {
+            const vm = c.vm;
+            var path_z: [513]u8 = undefined;
+            @memcpy(path_z[0..w.path_len], w.pathText());
+            path_z[w.path_len] = 0;
+            const path = path_z[0..w.path_len :0];
+
+            const co = vm.newThread();
+            const keep = vm.ref();
+            defer vm.unref(keep);
+            if (!co.loadFile(path)) return c.fail("failed to load window {s}: {s}", .{ path, co.toString(-1) orelse "(null)" });
+            if (try c.drive(co, 0) < 1 or !co.isTable(-1)) return c.fail("window {s} must return a table", .{path});
+            co.xmove(vm, 1);
+            const window_ref = vm.ref();
+            vm.pushRef(window_ref);
+            inline for (.{ "update", "view" }) |name| {
+                if (vm.getField(-1, name) != .function) return c.fail("window {s} must have a function {s}", .{ path, name });
+                vm.pop(1);
+            }
+            switch (vm.getField(-1, "title")) {
+                .string => {
+                    const title = vm.stringAt(-1).?;
+                    w.title_len = @intCast(@min(title.len, w.title.len));
+                    @memcpy(w.title[0..w.title_len], title[0..w.title_len]);
+                },
+                else => return c.fail("window {s} must have a title string", .{path}),
+            }
+            vm.pop(1);
+            inline for (.{ "width", "height" }) |name| {
+                if (vm.getField(-1, name) == .number) @field(w, name) = @floatCast(std.math.clamp(vm.toNumber(-1).?, 120, 8192));
+                vm.pop(1);
+            }
+
+            // state = init(props), or the props without an init.
+            const has_init = vm.getField(-1, "init") == .function;
+            vm.pop(2);
+            var state_ref: c_int = undefined;
+            if (has_init) {
+                const f = vm.newThread();
+                vm.pushRef(window_ref);
+                _ = vm.getField(-1, "init");
+                w.pushProps(vm);
+                vm.xmove(f, 2);
+                vm.pop(1);
+                const n = try c.drive(f, 1);
+                if (n == 0) f.pushNil() else if (n > 1) f.pop(n - 1);
+                f.xmove(vm, 1);
+                state_ref = vm.ref();
+                vm.pop(1);
+            } else {
+                w.pushProps(vm);
+                state_ref = vm.ref();
+            }
+            const refs: Refs = .{ .window = window_ref, .state = state_ref };
+            try render(c, w, refs);
+            w.state.store(.open, .release);
+            c.s.ui.signal.notify(c.s.io);
+
+            var batch: [max_batch]ui.Window.Event = undefined;
+            var handled: u32 = 0;
+            while (true) {
+                const seen = w.signal.seen();
+                if (c.s.outcome.isStopped()) return error.Stop;
+                const events = w.takeEvents(c.s.io, &batch);
+                while (try c.collect(false)) {}
+                if (events.len == 0 and c.effect_count == 0) {
+                    if (c.closing) return;
+                    if (c.received == c.sent) w.markIdle(handled);
+                    w.signal.wait(c.s.io, seen);
+                    continue;
+                }
+                handled += @intCast(events.len);
+                var close = false;
+                for (events) |*e| close = close or e.kind == .close;
+                try update(c, refs, events);
+                if (close or c.closing) return;
+                try render(c, w, refs);
+            }
+        }
+
+        /// state = update(state, events, fx), events being `ui_events`
+        /// then the effects' responses.
+        fn update(c: *Client, refs: Refs, ui_events: []const ui.Window.Event) Stop!void {
+            const vm = c.vm;
+            const f = vm.newThread();
+            vm.pushRef(refs.window);
+            _ = vm.getField(-1, "update");
+            vm.pushRef(refs.state);
+            // The events, as a list of tables.
+            vm.createTable(@intCast(ui_events.len + @as(usize, @intCast(c.effect_count))), 0);
+            var n: lua.Integer = 0;
+            for (ui_events) |*e| {
+                n += 1;
+                vm.createTable(0, 4);
+                vm.pushString(@tagName(e.kind));
+                vm.setField(-2, "kind");
+                if (e.id_len != 0) {
+                    vm.pushString(e.idText());
+                    vm.setField(-2, "id");
+                }
+                if (e.index != 0) {
+                    vm.pushInteger(e.index);
+                    vm.setField(-2, "index");
+                }
+                switch (e.value) {
+                    .none => {},
+                    .text => vm.pushString(e.textValue()),
+                    .true => vm.pushBoolean(true),
+                    .false => vm.pushBoolean(false),
+                }
+                if (e.value != .none) vm.setField(-2, "value");
+                vm.rawSetIndex(-2, n);
+            }
+            vm.pushRef(c.effects);
+            var i: lua.Integer = 1;
+            while (i <= c.effect_count) : (i += 1) {
+                _ = vm.rawGetIndex(-1, i);
+                n += 1;
+                vm.rawSetIndex(-3, n);
+            }
+            vm.pop(1);
+            vm.createTable(0, 0);
+            vm.rawSetRef(c.effects);
+            c.effect_count = 0;
+            // fx
+            if (!vm.checkStack(4)) return c.fail("Lua stack overflow", .{});
+            _ = vm.getGlobal("require");
+            vm.pushString("lua-lib.ui.window");
+            if (!vm.pcall(1, 1)) return c.fail("{s}", .{vm.toString(-1) orelse "cannot load lua-lib.ui.window"});
+            _ = vm.getField(-1, "fx");
+            vm.remove(-2);
+            // vm stack = [window, update, state, events, fx]
+            vm.xmove(f, 4);
+            vm.pop(1);
+            const results = try c.drive(f, 3);
+            if (results == 0) return c.fail("update must return the new state", .{});
+            if (results > 1) f.pop(results - 1);
+            f.xmove(vm, 1);
+            vm.rawSetRef(refs.state);
+            vm.pop(1);
+        }
+
+        /// Run `view(state)` and publish the Frame it fills.
+        fn render(c: *Client, w: *ui.Window, refs: Refs) Stop!void {
+            const vm = c.vm;
+            const f = vm.newThread();
+            vm.pushRef(refs.window);
+            _ = vm.getField(-1, "view");
+            vm.pushRef(refs.state);
+            vm.xmove(f, 2);
+            vm.pop(1);
+            defer vm.pop(1);
+            const n = try c.drive(f, 1);
+            if (n < 2) return c.fail("view must return a compiled view and its values: return my_view(values)", .{});
+            const view = lua.ui.toView(f, -n) orelse return c.fail("view must return a compiled view and its values: return my_view(values)", .{});
+            _ = view.apply(f, -n + 1, w.backBuffer(), &c.message) catch return c.failed();
+            w.publish();
+        }
     };
+}
+
+/// Print the failure of a static allocation.
+fn staticFull(io: std.Io) bool {
+    Diagnostic.print(io, "static memory is too small", .{});
+    return false;
 }
 
 /// One Machine made of `machines`, a tuple of Machine types, one per chain,
@@ -473,7 +852,7 @@ pub fn Set(comptime machines: anytype) type {
             return Member(op).Result(memberOperation(op));
         }
 
-        pub fn execute(set: *SetMachine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *ErrorMessage) Error!Result(op) {
+        pub fn execute(set: *SetMachine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *Diagnostic) Error!Result(op) {
             return @field(set.machines, Member(op).name).execute(memberOperation(op), request, s, message);
         }
 
@@ -481,6 +860,13 @@ pub fn Set(comptime machines: anytype) type {
             inline for (members, 0..) |M, i| {
                 errdefer inline for (members[0..i]) |Earlier| @field(set.machines, Earlier.name).deinit();
                 try @field(set.machines, M.name).init(gpa, static, io, environ, @field(config, M.name));
+            }
+        }
+
+        /// Hand the feeds to the members that write them.
+        pub fn attach(set: *SetMachine, feeds: *feed.Registry) void {
+            inline for (members) |M| {
+                if (@hasDecl(M, "attach")) @field(set.machines, M.name).attach(feeds);
             }
         }
 
@@ -492,11 +878,6 @@ pub fn Set(comptime machines: anytype) type {
             }
         }
     };
-}
-
-fn staticFull(io: std.Io) bool {
-    printError(io, "(c) error: static memory is too small", .{});
-    return false;
 }
 
 /// Fail at compile time unless Machine declares what `Runtime` needs.
@@ -553,7 +934,7 @@ const Echo = struct {
     pub fn init(_: *Echo, _: std.mem.Allocator, _: Static, _: std.Io, _: *const std.process.Environ.Map, _: Config) Static.Error!void {}
     pub fn deinit(_: *Echo) void {}
 
-    pub fn execute(_: *Echo, comptime op: Operation, request: *const Request(op), s: Scratch, _: *ErrorMessage) Error!Result(op) {
+    pub fn execute(_: *Echo, comptime op: Operation, request: *const Request(op), s: Scratch, _: *Diagnostic) Error!Result(op) {
         switch (op) {
             .echo => {
                 const copy = try s.alloc(u8, request.text.len);
@@ -566,7 +947,7 @@ const Echo = struct {
 };
 
 test "Runtime: an operation from Lua input to Lua result" {
-    const R = Runtime(Echo);
+    const R = Runtime(Echo, ui.Headless);
     _ = &R.run;
 
     const gpa = std.testing.allocator;
@@ -576,14 +957,14 @@ test "Runtime: an operation from Lua input to Lua result" {
 
     var buffer: [256]u8 = undefined;
     var scratch_owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     var echo: Echo = .{};
     const request = try R.read(.echo, vm, -1, .init(&scratch_owner), &message);
     var result = try R.execute(&echo, &request, .init(&scratch_owner), &message);
     R.push(vm, &result);
     try std.testing.expectEqualStrings("hi", vm.stringAt(-1).?);
 
-    try std.testing.expectError(error.OperationFailed, R.read(.ping, vm, -2, .init(&scratch_owner), &message));
+    try std.testing.expectError(error.Failed, R.read(.ping, vm, -2, .init(&scratch_owner), &message));
     try std.testing.expectEqualStrings("ping does not accept data", message.text);
 }
 
@@ -609,7 +990,7 @@ const Counter = struct {
 
     pub fn deinit(_: *Counter) void {}
 
-    pub fn execute(c: *Counter, comptime _: Operation, _: *const void, _: Scratch, _: *ErrorMessage) Error!i64 {
+    pub fn execute(c: *Counter, comptime _: Operation, _: *const void, _: Scratch, _: *Diagnostic) Error!i64 {
         c.count += 1;
         return c.count;
     }
@@ -617,7 +998,7 @@ const Counter = struct {
 
 test "Set: each operation runs on its own machine, under its machine's name" {
     const Both = Set(.{ Echo, Counter });
-    const R = Runtime(Both);
+    const R = Runtime(Both, ui.Headless);
     _ = &R.run;
     try std.testing.expectEqualStrings("echo.echo", @tagName(Both.Operation.@"echo.echo"));
     try std.testing.expectEqual(2, @backingInt(Both.Operation.@"counter.next"));
@@ -631,7 +1012,7 @@ test "Set: each operation runs on its own machine, under its machine's name" {
 
     var buffer: [256]u8 = undefined;
     var scratch_owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     try std.testing.expectEqual(41, try both.execute(.@"counter.next", &{}, .init(&scratch_owner), &message));
     try std.testing.expect(try both.execute(.@"echo.ping", &{}, .init(&scratch_owner), &message));
     try std.testing.expectEqual(42, try both.execute(.@"counter.next", &{}, .init(&scratch_owner), &message));

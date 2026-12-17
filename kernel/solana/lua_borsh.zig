@@ -17,12 +17,12 @@ const hex = @import("../hex.zig");
 const lua = @import("../lua/main.zig");
 const tx = @import("tx.zig");
 
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Diagnostic = @import("../Diagnostic.zig");
 const Integer = lua.Integer;
 const Lua = lua.Lua;
 const Scratch = @import("../Scratch.zig");
 
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Error = Diagnostic.Error || Scratch.Error;
 
 /// Type tags shared with lua-lib/solana/compiler.lua.
 const Kind = enum(Integer) {
@@ -49,7 +49,7 @@ pub const max_depth = 64;
 pub const Instructions = struct {
     list: []const tx.Instruction,
 
-    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *ErrorMessage) Error!Instructions {
+    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *Diagnostic) Error!Instructions {
         var r: Reader = .{ .vm = co, .scratch = s, .message = message, .out = undefined };
         return .{ .list = try r.instructions(co.absIndex(data)) };
     }
@@ -57,7 +57,7 @@ pub const Instructions = struct {
 
 /// Encode the Call at `call_index` as instruction data in scratch, leaving
 /// the Lua stack as it was.
-pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *ErrorMessage) Error![]const u8 {
+pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *Diagnostic) Error![]const u8 {
     var r: Reader = .{ .vm = vm, .scratch = s, .message = message, .out = undefined };
     return r.call(vm.absIndex(call_index));
 }
@@ -65,7 +65,7 @@ pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *ErrorMessage
 const Reader = struct {
     vm: Lua,
     scratch: Scratch,
-    message: *ErrorMessage,
+    message: *Diagnostic,
     out: *std.Io.Writer,
     /// Where the value being read sits, such as "instruction #1: argument
     /// #2.vec[3]".
@@ -73,12 +73,12 @@ const Reader = struct {
     path_len: usize = 0,
 
     /// Fail with the message prefixed by the current path, if any.
-    fn fail(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error {
+    fn fail(r: *Reader, comptime format: []const u8, args: anytype) Diagnostic.Error {
         if (r.path_len == 0) return r.message.fail(format, args);
         return r.message.fail("{s}: " ++ format, .{r.path[0..r.path_len]} ++ args);
     }
 
-    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error!void {
+    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) Diagnostic.Error!void {
         const added = std.fmt.bufPrint(r.path[r.path_len..], format, args) catch
             return r.fail("argument path is too long", .{});
         r.path_len += added.len;
@@ -351,7 +351,7 @@ const Reader = struct {
 const testing = std.testing;
 
 /// Run `code`, which returns a Call, and encode it.
-fn testEncode(code: [:0]const u8, message: *ErrorMessage) ![]u8 {
+fn testEncode(code: [:0]const u8, message: *Diagnostic) ![]u8 {
     const gpa = testing.allocator;
     const vm = Lua.init(&gpa) orelse return error.OutOfMemory;
     defer vm.close();
@@ -367,7 +367,7 @@ fn testEncode(code: [:0]const u8, message: *ErrorMessage) ![]u8 {
 }
 
 test "encodeCall: a System Program transfer" {
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     const data = try testEncode(
         \\return { prefix = "\2\0\0\0", values = { 5000 }, params = { { kind = 1, bits = 64 } } }
     , &message);
@@ -376,7 +376,7 @@ test "encodeCall: a System Program transfer" {
 }
 
 test "encodeCall: every kind" {
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     const data = try testEncode(
         \\local u8 = { kind = 1, bits = 8 }
         \\return { prefix = "\xaa", values = {
@@ -441,8 +441,8 @@ test "encodeCall: errors name the argument path" {
         },
     };
     for (cases) |case| {
-        var message: ErrorMessage = .{};
-        try testing.expectError(error.OperationFailed, testEncode(case.code, &message));
+        var message: Diagnostic = .{};
+        try testing.expectError(error.Failed, testEncode(case.code, &message));
         try testing.expectEqualStrings(case.message, message.text);
     }
 }
@@ -465,7 +465,7 @@ test "Instructions: pairs of a Call and its target" {
 
     var buffer: [4096]u8 = undefined;
     var scratch_owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Diagnostic = .{};
     const input = try Instructions.fromLua(vm, -2, -1, .init(&scratch_owner), &message);
     try testing.expectEqual(2, vm.getTop());
     try testing.expectEqual(2, input.list.len);
@@ -479,6 +479,6 @@ test "Instructions: pairs of a Call and its target" {
     try testing.expect(vm.loadString(
         \\return { { { prefix = "", values = {}, params = {} }, { program = "x" } } }
     ) and vm.pcall(0, 1));
-    try testing.expectError(error.OperationFailed, Instructions.fromLua(vm, -2, -1, .init(&scratch_owner), &message));
+    try testing.expectError(error.Failed, Instructions.fromLua(vm, -2, -1, .init(&scratch_owner), &message));
     try testing.expectEqualStrings("instruction #1: target.program must be a base58 public key", message.text);
 }

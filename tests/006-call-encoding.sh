@@ -107,7 +107,7 @@ LUA
 expect_process 'T6.2: an argument outside its ABI type range is rejected before any request' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: argument #1: value exceeds uint8 width
+stx: error: argument #1: value exceeds uint8 width
 STDERR
 
 cat > program.lua <<'LUA'
@@ -124,7 +124,7 @@ LUA
 expect_process 'T6.3: a fixed-size array with the wrong length is rejected' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: argument #1: fixed-array length mismatch: expected 2 values
+stx: error: argument #1: fixed-array length mismatch: expected 2 values
 STDERR
 
 # Data 01 ff ffff ffffffff ff*8 ff*16 80 0080 00000080 0000000000000080 ff*16
@@ -179,7 +179,7 @@ while IFS='|' read -r name types values message <&5; do
     expect_process "T6.7: a value its Borsh type cannot hold is rejected before any request ($name)" 1 \
         ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<STDOUT 3<<STDERR
 STDOUT
-(c) error: instruction #1: $message
+stx: error: instruction #1: $message
 STDERR
 done 5<<'VALUES'
 u8 width|"u8"|256|argument #1: value exceeds u8 width
@@ -209,7 +209,7 @@ LUA
 expect_process 'T6.8: an argument error names the instruction it belongs to' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: instruction #2: argument #1: expected boolean
+stx: error: instruction #2: argument #1: expected boolean
 STDERR
 
 ORDER_FIELDS='"orders: {a: uint, b: bool, p: decimal, s: decimal, r: bool,"
@@ -256,7 +256,7 @@ while IFS='|' read -r name fields values message <&5; do
     expect_process "T6.12: a value its MessagePack type cannot hold is rejected before sending ($name)" 1 \
         ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<STDOUT 3<<STDERR
 STDOUT
-(c) error: $message
+stx: error: $message
 STDERR
 done 5<<'VALUES'
 negative uint|"a: uint"|-1|a: expected a non-negative Lua integer

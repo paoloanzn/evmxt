@@ -15,7 +15,7 @@ const rpc = @import("../rpc/main.zig");
 const tx = @import("tx.zig");
 
 const Ed25519 = tx.Ed25519;
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Diagnostic = @import("../Diagnostic.zig");
 const Key = datastruct.Key;
 const Lua = lua.Lua;
 const Scratch = @import("../Scratch.zig");
@@ -29,7 +29,7 @@ state: datastruct.Store(.{keys}),
 
 pub const name = "solana";
 
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Error = Diagnostic.Error || Scratch.Error;
 
 /// What operations leave for later ones.
 pub const keys = struct {
@@ -86,7 +86,7 @@ pub fn Result(comptime op: Operation) type {
 }
 
 /// Run the operation. On failure, `message` says why.
-pub fn execute(m: *Machine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *ErrorMessage) Error!Result(op) {
+pub fn execute(m: *Machine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *Diagnostic) Error!Result(op) {
     switch (op) {
         .wallet_create => return m.walletCreate(s),
         .set_wallet => return m.setWallet(message, request),
@@ -133,7 +133,7 @@ fn walletCreate(m: *Machine, s: Scratch) Error!NewWallet {
 /// Make the secret key the active wallet and return true. A key whose
 /// public half does not follow from its seed leaves the previous wallet
 /// active.
-fn setWallet(m: *Machine, message: *ErrorMessage, input: *const KeyInput) Error!bool {
+fn setWallet(m: *Machine, message: *Diagnostic, input: *const KeyInput) Error!bool {
     var key_pair = Ed25519.KeyPair.generateDeterministic(input.bytes[0..Ed25519.KeyPair.seed_length].*) catch
         return message.fail(invalid_key, .{});
     defer std.crypto.secureZero(u8, std.mem.asBytes(&key_pair));
@@ -145,7 +145,7 @@ fn setWallet(m: *Machine, message: *ErrorMessage, input: *const KeyInput) Error!
 
 /// Return the active wallet's balance in lamports, at the node's default
 /// commitment.
-fn getBalance(m: *Machine, s: Scratch, message: *ErrorMessage) Error!i64 {
+fn getBalance(m: *Machine, s: Scratch, message: *Diagnostic) Error!i64 {
     const wallet = m.state.ptr(keys.wallet) orelse return message.fail("solana.get_balance requires an active wallet", .{});
     if (!m.node.configured()) return message.fail("solana.get_balance requires an RPC URL", .{});
 
@@ -156,7 +156,7 @@ fn getBalance(m: *Machine, s: Scratch, message: *ErrorMessage) Error!i64 {
 }
 
 /// Return the slot the node has reached.
-fn getSlot(m: *Machine, s: Scratch, message: *ErrorMessage) Error!i64 {
+fn getSlot(m: *Machine, s: Scratch, message: *Diagnostic) Error!i64 {
     if (!m.node.configured()) return message.fail("solana.get_slot requires an RPC URL", .{});
     const slot = try m.query(s, message, u64, "getSlot", .{}, "getSlot RPC request failed");
     return std.math.cast(i64, slot) orelse return message.fail("Slot exceeds the Lua integer range", .{});
@@ -164,7 +164,7 @@ fn getSlot(m: *Machine, s: Scratch, message: *ErrorMessage) Error!i64 {
 
 /// Ask the node for a recent blockhash, which a transaction names to be
 /// valid for a while.
-fn latestBlockhash(m: *Machine, s: Scratch, message: *ErrorMessage, comptime op_name: []const u8) Error!tx.Hash {
+fn latestBlockhash(m: *Machine, s: Scratch, message: *Diagnostic, comptime op_name: []const u8) Error!tx.Hash {
     if (!m.node.configured()) return message.fail(op_name ++ " requires an RPC URL", .{});
     const Latest = struct { value: struct { blockhash: []const u8 } };
     const latest = try m.query(s, message, Latest, "getLatestBlockhash", .{}, "getLatestBlockhash RPC request failed");
@@ -174,7 +174,7 @@ fn latestBlockhash(m: *Machine, s: Scratch, message: *ErrorMessage, comptime op_
 /// Sign one transaction running the calls in order, with the active wallet
 /// as payer and only signer, against a fresh blockhash, send it, and return
 /// its signature, which is its ID.
-fn call(m: *Machine, s: Scratch, message: *ErrorMessage, input: *const lua_borsh.Instructions) Error![]const u8 {
+fn call(m: *Machine, s: Scratch, message: *Diagnostic, input: *const lua_borsh.Instructions) Error![]const u8 {
     const op_name = "solana.call";
     const wallet = m.state.ptr(keys.wallet) orelse return message.fail(op_name ++ " requires an active wallet", .{});
     const blockhash = try m.latestBlockhash(s, message, op_name);
@@ -196,7 +196,7 @@ fn call(m: *Machine, s: Scratch, message: *ErrorMessage, input: *const lua_borsh
 }
 
 /// One RPC request; a failed request becomes `failure`.
-fn query(m: *Machine, s: Scratch, message: *ErrorMessage, comptime T: type, method: []const u8, params: anytype, comptime failure: []const u8) Error!T {
+fn query(m: *Machine, s: Scratch, message: *Diagnostic, comptime T: type, method: []const u8, params: anytype, comptime failure: []const u8) Error!T {
     return m.node.call(s, T, method, params) catch |err| switch (err) {
         error.ScratchFull => error.ScratchFull,
         error.RequestFailed => message.fail(failure, .{}),

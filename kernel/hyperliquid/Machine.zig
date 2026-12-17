@@ -24,7 +24,7 @@ const msgpack = @import("msgpack.zig");
 const post = @import("post.zig");
 const rpc = @import("../rpc/main.zig");
 
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Diagnostic = @import("../Diagnostic.zig");
 const Key = datastruct.Key;
 const Scratch = @import("../Scratch.zig");
 const Static = @import("../Static.zig");
@@ -41,7 +41,7 @@ state: datastruct.Store(.{keys}),
 
 pub const name = "hyperliquid";
 
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Error = Diagnostic.Error || Scratch.Error;
 
 /// What operations leave for later ones.
 pub const keys = struct {
@@ -122,7 +122,7 @@ pub fn Result(comptime op: Operation) type {
 }
 
 /// Run the operation. On failure, `message` says why.
-pub fn execute(m: *Machine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *ErrorMessage) Error!Result(op) {
+pub fn execute(m: *Machine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *Diagnostic) Error!Result(op) {
     switch (op) {
         .wallet_create => return m.walletCreate(message),
         .set_wallet => return m.setWallet(message, request),
@@ -157,7 +157,7 @@ pub const NewWallet = struct {
 };
 
 /// Return a new random wallet. It does not become the active one.
-fn walletCreate(m: *Machine, message: *ErrorMessage) Error!NewWallet {
+fn walletCreate(m: *Machine, message: *Diagnostic) Error!NewWallet {
     var key = m.secp.generateKey(m.io) catch return message.fail("Failed to create wallet", .{});
     defer key.wipe();
     const public_key = m.secp.publicKey(&key).?;
@@ -169,7 +169,7 @@ fn walletCreate(m: *Machine, message: *ErrorMessage) Error!NewWallet {
 
 /// Make the private key the active wallet and return true. An unusable key
 /// leaves the previous wallet active.
-fn setWallet(m: *Machine, message: *ErrorMessage, input: *const KeyInput) Error!bool {
+fn setWallet(m: *Machine, message: *Diagnostic, input: *const KeyInput) Error!bool {
     const public_key = m.secp.publicKey(&input.key) orelse return message.fail(invalid_key, .{});
     m.state.put(keys.wallet, .{ .key = input.key, .address = address(&public_key) });
     return true;
@@ -183,7 +183,7 @@ fn address(public_key: *const crypto.PublicKey) [20]u8 {
 /// Sign the action with the active wallet, send it, and return the
 /// server's response, such as an order's statuses. A refused action fails
 /// with the server's reason.
-fn call(m: *Machine, s: Scratch, message: *ErrorMessage, request: *const lua_action.Action) Error!codec.Json {
+fn call(m: *Machine, s: Scratch, message: *Diagnostic, request: *const lua_action.Action) Error!codec.Json {
     const op_name = name ++ ".call";
     const wallet = m.state.ptr(keys.wallet) orelse return message.fail(op_name ++ " requires an active wallet", .{});
     if (!m.node.configured()) return message.fail(op_name ++ " requires a WebSocket URL", .{});
@@ -217,7 +217,7 @@ fn call(m: *Machine, s: Scratch, message: *ErrorMessage, request: *const lua_act
 }
 
 /// Send the read and return the server's answer.
-fn info(m: *Machine, s: Scratch, message: *ErrorMessage, query: *const lua_action.Query) Error!codec.Json {
+fn info(m: *Machine, s: Scratch, message: *Diagnostic, query: *const lua_action.Query) Error!codec.Json {
     const op_name = name ++ ".info";
     if (!m.node.configured()) return message.fail(op_name ++ " requires a WebSocket URL", .{});
     const body = try action.assemble(s, &query.encoded, m.network);
@@ -233,7 +233,7 @@ const unexpected_reply = ": the node sent an unexpected reply";
 
 /// Post the action `body` as the next post request, signed with `signed`
 /// or else as a read, and return its reply's payload.
-fn send(m: *Machine, s: Scratch, message: *ErrorMessage, comptime op_name: []const u8, body: []const u8, signed: ?action.Signed) post.Error![]const u8 {
+fn send(m: *Machine, s: Scratch, message: *Diagnostic, comptime op_name: []const u8, body: []const u8, signed: ?action.Signed) post.Error![]const u8 {
     var payload: std.Io.Writer.Allocating = .init(s.allocator());
     action.writePayload(&payload.writer, body, signed) catch |err| switch (err) {
         error.WriteFailed => return error.ScratchFull,

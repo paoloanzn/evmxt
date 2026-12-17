@@ -81,6 +81,43 @@ pub fn Channel(comptime T: type) type {
     };
 }
 
+/// Wakes a thread that waits on several sources at once, such as the op
+/// thread on every lane. A source changes what it guards, then calls
+/// `notify`; the waiter reads `seen`, checks every source, and calls
+/// `wait(seen)` only if all were empty, so no change is missed.
+pub const Signal = struct {
+    count: std.atomic.Value(u32) = .init(0),
+
+    pub fn seen(s: *const Signal) u32 {
+        return s.count.load(.acquire);
+    }
+
+    pub fn notify(s: *Signal, io: std.Io) void {
+        _ = s.count.fetchAdd(1, .release);
+        io.futexWake(u32, &s.count.raw, std.math.maxInt(u32));
+    }
+
+    /// Sleep until a `notify` after `seen`.
+    pub fn wait(s: *Signal, io: std.Io, last: u32) void {
+        io.futexWaitUncancelable(u32, &s.count.raw, last);
+    }
+
+    /// As `wait`, giving up after `timeout`.
+    pub fn waitTimeout(s: *Signal, io: std.Io, last: u32, timeout: std.Io.Duration) void {
+        io.futexWaitTimeout(u32, &s.count.raw, last, .{ .duration = .{ .raw = timeout, .clock = .awake } }) catch {};
+    }
+};
+
+test "Signal: a notify before the wait is not missed" {
+    var signal: Signal = .{};
+    const io = std.testing.io;
+    const last = signal.seen();
+    signal.notify(io);
+    // Returns at once: the count moved past `last`.
+    signal.wait(io, last);
+    try std.testing.expect(signal.seen() != last);
+}
+
 test "Channel: values arrive in order with their frames" {
     var buffer: [128]u8 align(16) = undefined;
     var items: [2]Channel(u8).Item = undefined;
