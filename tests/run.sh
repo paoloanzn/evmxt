@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests for the evmxt kernel. See tests/TESTS.md.
+# Tests for the stx kernel. See tests/TESTS.md.
 # Run all numbered files, or pass one tests/NNN-name.sh.
 set -eu
 export LC_ALL=C
@@ -12,7 +12,7 @@ ROOT_DIR=$(CDPATH='' cd -- "$test_dir/.." && pwd -P)
 # Cases load lua-lib from the checkout, so `zig build` also builds its extensions.
 if [ -z "${APP:-}" ]; then
     (cd "$ROOT_DIR" && zig build >&2) || die 'Build failed.'
-    APP=$ROOT_DIR/zig-out/bin/evmxt
+    APP=$ROOT_DIR/zig-out/bin/stx
 fi
 case $APP in /*) ;; *) die 'Set APP to the absolute path of the executable under test.' ;; esac
 if [ ! -f "$APP" ] || [ ! -x "$APP" ]; then die "Not an executable: $APP"; fi
@@ -33,7 +33,7 @@ esac
 [ -f "$1" ] || die "No numbered test file matched: $1"
 
 tmp_parent=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
-run_dir=$(mktemp -d "$tmp_parent/evmxt-tests.XXXXXXXX")
+run_dir=$(mktemp -d "$tmp_parent/stx-tests.XXXXXXXX")
 readonly run_dir
 trap 'rm -rf "$run_dir"' 0
 trap 'exit 129' HUP

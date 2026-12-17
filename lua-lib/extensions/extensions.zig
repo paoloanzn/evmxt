@@ -1,7 +1,7 @@
 //! Native Lua extensions for lua-lib and plugins. `zig build` builds them into
 //! lua-lib/extensions/extensions.so, which Lua code opens with package.loadlib.
-//! They run inside evmxt and call its Lua: evmxt exports the Lua API, and this
-//! library leaves those symbols for evmxt to provide.
+//! They run inside stx and call its Lua: stx exports the Lua API, and this
+//! library leaves those symbols for stx to provide.
 //!
 //! Every extension follows the same rules:
 //!

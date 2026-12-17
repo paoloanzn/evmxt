@@ -1,6 +1,6 @@
 # Kernel tests
 
-This suite tests the `evmxt` executable only through what a Lua program and
+This suite tests the `stx` executable only through what a Lua program and
 a JSON-RPC node can observe: the files the kernel reads, the JSON-RPC
 requests it sends, its stdout and stderr, and its exit status. No case reads
 or links `kernel/` code, so a rewritten kernel has to pass the same cases
@@ -32,8 +32,8 @@ suite, what it covers, how the mock node behaves, and how to add a case.
 |---|---|
 | POSIX `sh`, `cmp`, `diff`, `mktemp` | The runner. |
 | Ruby, standard library only | The mock node, `tests/mock-rpc.rb`. |
-| A built `evmxt` | The program under test. |
-| Zig 0.17.1 | Builds `evmxt` when `APP` is not set. |
+| A built `stx` | The program under test. |
+| Zig 0.17.1 | Builds `stx` when `APP` is not set. |
 | `lua-lib/extensions/extensions.so` | `Call.compile` loads it to compute selectors. `zig build` builds it. |
 
 Run every file, or one file:
@@ -49,7 +49,7 @@ sh tests/run.sh tests/004-rpc-reads.sh
 To skip the build and test an executable that is already built, set `APP`:
 
 ```bash
-APP=/absolute/path/to/evmxt sh tests/run.sh
+APP=/absolute/path/to/stx sh tests/run.sh
 ```
 
 CI runs the same suite on Linux for every pull request and every push to
@@ -58,14 +58,14 @@ mock node. See `.github/workflows/tests.yml`.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `APP` | run `zig build`, then use `zig-out/bin/evmxt` | Absolute path of the executable to test. A relative path is rejected. |
+| `APP` | run `zig build`, then use `zig-out/bin/stx` | Absolute path of the executable to test. A relative path is rejected. |
 | `TMPDIR` | `/tmp` | Where the run directory is created. It is deleted when the run ends. |
 
 A passing run prints each case and command, then one line per file:
 
 ```text
 # T1.1: a program whose main returns normally exits 0 with its output
-  $ [env] [RPC_URL=http://127.0.0.1:9/unused] [/path/to/evmxt]
+  $ [env] [RPC_URL=http://127.0.0.1:9/unused] [/path/to/stx]
 ...
 ok: 001-boot.sh (13 cases)
 ok: 002-protocol.sh (20 cases)
@@ -81,7 +81,7 @@ against `002-protocol.sh`:
 
 ```text
 # T2.2: yielding a value that is not a table stops the program
-  $ [ruby] [/path/to/tests/mock-rpc.rb] [no-rpc.jsonl] [/path/to/evmxt]
+  $ [ruby] [/path/to/tests/mock-rpc.rb] [no-rpc.jsonl] [/path/to/stx]
   status: expected 1, got 0
   stdout differs:
 --- .../capture/stdout.expected
@@ -133,12 +133,12 @@ The cases pin down the following contract:
 | `005-transactions.sh` | Signed EIP-1559 transfers and the nonce advancing; one signed transaction from a list of calls, a fresh blockhash per send, the wallet as only signer, unreadable targets; signed actions posted over WebSocket (the EIP-712 typed data each Call names, over the action's hash or its fields, vault, expiry, network fields, nonces from the clock), answers as Lua values, skipped messages, refusals and missing replies; missing prerequisites, rejected sends, invalid replies. | 38 |
 | `006-call-encoding.sh` | Compiled calls encoded as ABI calldata, Borsh instruction data and MessagePack actions: every type, nesting, prefixes, canonical decimals and hex, and argument errors that name their path. | 30 |
 
-Expected values were computed with implementations independent of evmxt:
+Expected values were computed with implementations independent of stx:
 eth-account and eth_abi for EVM calldata, addresses, signed transactions and
 hashes; solders for Solana keys, addresses, signed transactions and
 signatures; borsh-construct for Borsh instruction data; the Hyperliquid Python
 SDK for action signatures. They were never copied
-from evmxt's own output, so the cases check that encoding and signing are
+from stx's own output, so the cases check that encoding and signing are
 correct, not merely unchanged. These tools are not dependencies of the suite.
 The comment above each file's constants lists the inputs used.
 `wallet_create` returns random keys, so its cases check properties instead:

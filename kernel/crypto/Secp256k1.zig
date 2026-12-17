@@ -93,7 +93,7 @@ test "Secp256k1: sign is deterministic and recovers the key" {
     defer secp.deinit();
 
     const key: PrivateKey = .{ .bytes = @splat(0x42) };
-    const hash = crypto.keccak256("evmxt");
+    const hash = crypto.keccak256("stx");
     const signature = secp.sign(&key, &hash).?;
 
     var compact: [64]u8 = undefined;

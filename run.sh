@@ -1,1 +1,1 @@
-zig build && zig-out/bin/evmxt
+zig build && zig-out/bin/stx

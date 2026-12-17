@@ -64,7 +64,7 @@ const keychain = switch (builtin.os.tag) {
     else => @compileError("wallet storage supports only macOS and Linux"),
 };
 
-const service = "org.evmxt.wallet";
+const service = "org.stx.wallet";
 
 /// Generic password items of the Security framework, with `service` as the
 /// service and the address as the account.
@@ -265,7 +265,7 @@ const linux_keychain = struct {
 
         if (action == .store) {
             // Matching addresses are replaced in the persistent default collection.
-            const stored = secret_password_store_sync(&schema, "default", "evmxt wallet", payload.?, null, &err, @as([*:0]const u8, "address"), address.?.ptr, @as(?*anyopaque, null));
+            const stored = secret_password_store_sync(&schema, "default", "stx wallet", payload.?, null, &err, @as([*:0]const u8, "address"), address.?.ptr, @as(?*anyopaque, null));
             l.pushBoolean(stored != 0);
         } else {
             const attributes = secret_attributes_build(&schema, @as(?*anyopaque, null)).?;

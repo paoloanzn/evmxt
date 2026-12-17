@@ -8,7 +8,7 @@
 #
 # Expected ABI calldata comes from eth-account's eth_abi. Expected Borsh data
 # comes from borsh-construct, and the signed transactions around it from
-# solders, never from evmxt. Each Borsh case sends one instruction, with no
+# solders, never from stx. Each Borsh case sends one instruction, with no
 # accounts, to PROGRAM (32 bytes of 0x0a), signed by
 # Keypair.from_seed(32 bytes of 0x01) against blockhash 32 bytes of 0xbb.
 

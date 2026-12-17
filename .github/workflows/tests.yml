@@ -89,7 +89,7 @@ jobs:
 
       - name: Run the black-box tests
         if: matrix.optimize != 'ReleaseSafe'
-        run: APP="$PWD/zig-out/bin/evmxt" sh tests/run.sh
+        run: APP="$PWD/zig-out/bin/stx" sh tests/run.sh
 
   macos:
     # Linking the keychain frameworks needs Apple's SDK, so build on macOS.
