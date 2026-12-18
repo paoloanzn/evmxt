@@ -1,38 +1,38 @@
 --[[
-    The view compiler: turns a tree of widget tables (see view.lua) into a
-    flat list of nodes, once, when a window file loads.
+    This module handles the work behind view.compile by turning a tree of
+    widget tables into a flat list of nodes, which the view extension then
+    packs into the form the kernel fills with values every frame.
 
-    A view goes through three steps:
+    The compiler walks the tree once, checking each widget's fields and
+    children, and gives every widget one node followed by the nodes of its
+    children. A node's size counts the nodes of its subtree, itself
+    included, so the kernel can step over a subtree without reading it.
+    Every error names the widget by its path, such as view[1][2].
 
-    1. view.lua builds a tree of plain tables, one per widget.
-    2. This compiler checks the tree and flattens it: each widget becomes
-       one node, its children follow it, and its `size` counts the nodes
-       of its subtree, itself included. Every error names the widget by
-       its path, such as `view[2]`.
-    3. The `view` extension packs the nodes into the fixed form the kernel
-       fills with values every frame (kernel/ui/View.zig). It checks only
-       what the kernel needs to read them safely.
+    Nodes hold the same fields for every kind, so each widget field is moved
+    to the node field it fills: a button's label and an input's placeholder
+    become its text, an each's list and a table's rows become its value, and
+    a when's cond becomes its flag. The kernel reads only nodes, and the view
+    extension checks only what the kernel needs to read them safely, so the
+    rules that make a view sensible are all here.
 
-    A node holds the same things for every kind, so the kernel needs no
-    per-widget fields:
-
-    kind      the widget kind
-    size      nodes in its subtree, itself included
-    id        the id its events carry
-    text      fixed text: words, a label or a placeholder; or a list of
-              strings: a select's options or a table's column titles
-    value     the slot of its value, or of an each's or table's list
-    flag      the slot that disables it, or that a when tests
-    decimals  a number's decimals
-    prefix    a number's or text's prefix
-    suffix    a number's or text's suffix
-    hint      a gap, a table's height or a spacer's size
-
-    A slot is a field name of the values, or inside `each` a position in
-    the current item.
+    A slot is the name of a field in the values passed with the view each
+    frame or, inside each, a position in the current item of the list.
 ]]--
 
 local M = {}
+
+---@class ViewNode
+---@field kind string Widget kind.
+---@field size integer Nodes in its subtree, itself included.
+---@field id string|nil Id its events carry.
+---@field text string|string[]|nil Fixed text, or a select's options or a table's column titles.
+---@field value string|integer|nil Slot of its value, or of an each's or table's list.
+---@field flag string|integer|nil Slot that disables it, or that a when tests.
+---@field decimals integer|nil Digits a number shows after the point.
+---@field prefix string|nil Text shown before its value.
+---@field suffix string|nil Text shown after its value.
+---@field hint number|nil Gap, table height or spacer size.
 
 -- Widget kinds, and the ones that hold children.
 local KINDS = {
@@ -42,22 +42,31 @@ local KINDS = {
 }
 local CONTAINERS = { column = true, row = true, each = true, when = true }
 
--- Widgets a person acts on: their events need an id.
+-- Widgets a person acts on, whose events need an id.
 local INTERACTIVE = { button = true, input = true, toggle = true, select = true }
 
--- Which widget field fills each node field, by kind; a kind not listed
--- has no fixed text, its value in `value`, its flag in `disabled` and
--- its hint in `gap`.
+-- The widget field that fills each node field, by kind. A kind that is
+-- missing has no fixed text, and takes its value from value, its flag from
+-- disabled and its hint from gap.
 local TEXT = { text = "text", button = "label", toggle = "label", input = "placeholder" }
 local TEXTS = { select = "options", table = "columns" }
 local VALUE = { each = "list", table = "rows" }
 local FLAG = { when = "cond" }
 local HINT = { table = "height", spacer = "size" }
 
+-- Raise an error naming the widget at path, without a position: view.compile
+-- adds the line that compiled the view.
+---@param path string
+---@param message string
 local function fail(path, message)
     error(path .. message, 0)
 end
 
+-- Read a field that must be a fixed string, if present.
+---@param widget table
+---@param field string
+---@param path string
+---@return string|nil
 local function literal(widget, field, path)
     local value = rawget(widget, field)
     if value ~= nil and type(value) ~= "string" then
@@ -66,6 +75,11 @@ local function literal(widget, field, path)
     return value
 end
 
+-- Read a field that must be a list of fixed strings, if present.
+---@param widget table
+---@param field string
+---@param path string
+---@return string[]|nil
 local function texts(widget, field, path)
     local list = rawget(widget, field)
     if list == nil then return nil end
@@ -76,6 +90,11 @@ local function texts(widget, field, path)
     return list
 end
 
+-- Read a field that must be a slot, if present.
+---@param widget table
+---@param field string
+---@param path string
+---@return string|integer|nil
 local function slot(widget, field, path)
     local value = rawget(widget, field)
     if value == nil or type(value) == "string" or math.type(value) == "integer" and value >= 1 then
@@ -84,12 +103,21 @@ local function slot(widget, field, path)
     fail(path, "." .. field .. " must be a slot name or a position from 1")
 end
 
+-- Read a field that must be a number, if present.
+---@param widget table
+---@param field string
+---@param path string
+---@return number|nil
 local function number(widget, field, path)
     local value = rawget(widget, field)
     if value ~= nil and type(value) ~= "number" then fail(path, "." .. field .. " must be a number") end
     return value
 end
 
+-- Append the nodes of widget and its children to nodes.
+---@param widget table
+---@param path string
+---@param nodes ViewNode[]
 local function compile(widget, path, nodes)
     if type(widget) ~= "table" then fail(path, " must be a table made by lua-lib.ui.view") end
     local kind = rawget(widget, "kind")
@@ -129,7 +157,9 @@ local function compile(widget, path, nodes)
     node.size = #nodes - first + 1
 end
 
--- The flat nodes of the widget tree `tree`. An error names the widget.
+-- Compile a widget tree into its flat list of nodes.
+---@param tree table
+---@return ViewNode[]
 function M.compile(tree)
     local nodes = {}
     compile(tree, "view", nodes)

@@ -34,6 +34,7 @@ local ops = require("lua-lib.ops")
 local Op, send_op = ops.Op, ops.send_op
 
 local M = {}
+-- Load the native uint extension, whose numbers exceed Lua's 64-bit integers.
 local directory = assert(debug.getinfo(1, "S").source:match("^@(.*/)"))
 local uint = assert(package.loadlib(
     directory .. "../../lua-lib/extensions/extensions.so",

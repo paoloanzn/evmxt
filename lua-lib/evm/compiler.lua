@@ -6,8 +6,8 @@
 
     The parser follows nested tuples and arrays to record each parameter's
     kind, size and whether its encoding is dynamic, while expanding aliases
-    such as uint to uint256 before building the signature and passing it to
-    the existing C selector function.
+    such as uint to uint256 before building the signature and hashing it with
+    the native hash extension to take its selector.
 
     Compilation depends only on the function definition, so argument values
     and the destination are supplied later through Call and Op, allowing the

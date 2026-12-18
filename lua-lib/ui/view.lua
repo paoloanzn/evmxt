@@ -1,19 +1,21 @@
 --[[
-    Widgets for a window's view, and the function that compiles them.
+    This module builds the widgets of a window's view and compiles them,
+    so that each frame only supplies values while the kernel lays the view
+    out and draws it without reading the widgets again.
 
-    A view is a tree of plain tables, each with a `kind`. Text, labels,
-    ids and options are fixed when the view is compiled. What changes from
-    frame to frame is a slot: the name of a field in the values passed
-    with the view each frame, such as `value = "mid"`. Inside `each`, a slot
-    may be a number: the field of the current list item.
+    A view is a tree of plain tables, each with a kind. Ids, labels, options
+    and other text are fixed when the view is compiled. What changes from
+    frame to frame is a slot: the name of a field in the values passed with
+    the view, such as value = "mid". Inside each, a slot may also be a
+    number, naming a position in the current item of the list.
 
-    compile runs once, when the window file loads: compiler.lua flattens
-    the tree into a list of nodes, and the `view` extension packs them for
-    the kernel. Each frame, `view(state)` returns the compiled view called
-    with its values, and the kernel lays it out and draws it without
-    reading the tree again.
+    compile runs once, when the window file loads. compiler.lua checks the
+    tree and flattens it into a list of nodes, and the view extension packs
+    those nodes into the form the kernel fills every frame. Errors name the
+    widget by its path, at the line that compiled the view.
 
     Usage: build a view once, then fill it from the state each frame:
+
     local v = require("lua-lib.ui.view")
     local ticket = v.compile(v.column {
         v.text("Ticket"),
@@ -26,7 +28,8 @@
         return ticket({ mid = state.mid, size = state.size, busy = state.busy, orders = state.orders })
     end
 
-    Widgets and their fields (slots in quotes name a value):
+    Each widget takes these fields, where a quoted value names a slot:
+
     column, row       children; gap
     text              text, or value = "slot"; prefix, suffix
     number            value = "slot"; decimals, prefix, suffix
@@ -39,12 +42,19 @@
     separator
     each(slot, node)  node once per item of the list in slot
     when(slot, node)  node only while slot is truthy
-
-    A click on a widget inside `each` names the item: the event's `index`.
 ]]--
 
 local M = {}
+local compiler = require("lua-lib.ui.compiler")
 
+-- Load the native extension beside this module's directory.
+local native = assert(package.loadlib(
+    assert(debug.getinfo(1, "S").source:match("^@(.*/)")) .. "../extensions/extensions.so",
+    "luaopen_view_native"))()
+
+-- A constructor that marks a table of fields and children as a widget.
+---@param kind string
+---@return fun(t?: table): table
 local function widget(kind)
     return function(t)
         t = t or {}
@@ -64,7 +74,9 @@ M.table = widget("table")
 M.spacer = widget("spacer")
 M.separator = widget("separator")
 
--- text("fixed") or text { value = "slot" }
+-- Fixed text from a string, or a table of fields such as { value = "slot" }.
+---@param t string|table
+---@return table
 function M.text(t)
     if type(t) == "string" then
         return { kind = "text", text = t }
@@ -72,21 +84,26 @@ function M.text(t)
     return widget("text")(t)
 end
 
+-- Repeat node once per item of the list in slot.
+---@param slot string
+---@param node table
+---@return table
 function M.each(slot, node)
     return { kind = "each", list = slot, node }
 end
 
+-- Show node only while slot is truthy.
+---@param slot string
+---@param node table
+---@return table
 function M.when(slot, node)
     return { kind = "when", cond = slot, node }
 end
 
-local compiler = require("lua-lib.ui.compiler")
-local native = assert(package.loadlib(
-    assert(debug.getinfo(1, "S").source:match("^@(.*/)")) .. "../extensions/extensions.so",
-    "luaopen_view_native"))()
-
--- Compile a view once; call the result with the values for a frame. An
--- error names the widget, at the line that compiled the view.
+-- Compile a view once and return a function that pairs it with the values
+-- for one frame, which is what a window's view returns.
+---@param tree table
+---@return fun(values: table): userdata, table
 function M.compile(tree)
     local ok, nodes = pcall(compiler.compile, tree)
     if not ok then error(nodes, 2) end

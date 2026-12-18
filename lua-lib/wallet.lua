@@ -3,6 +3,11 @@
     Secret Service). Run `zig build` before loading this module: it builds
     extensions/extensions.so (see extensions/extensions.zig).
 
+    The keychain extension only stores strings under a service and an
+    account, so this module derives each address in Lua from the secp256k1
+    and hash extensions, and keeps every wallet under one service with its
+    address as the account.
+
     Metadata is an optional table of string keys and values. It can
     be used to search for wallets as alternative to addresses.
     The main retrivial remains the one by address. Two metadata belonging
@@ -25,6 +30,8 @@
 -- Load the native extensions beside this module.
 local directory = assert(debug.getinfo(1, "S").source:match("^@(.*/)"),
     "Cannot locate the wallet module directory")
+---@param name string
+---@return table
 local function extension(name)
     return assert(package.loadlib(directory .. "extensions/extensions.so",
         "luaopen_" .. name .. "_native"))()
@@ -47,6 +54,7 @@ local function hex(value, bytes)
     return value:lower()
 end
 
+-- Encode raw bytes as lowercase 0x hex.
 ---@param bytes string
 ---@return string
 local function tohex(bytes)
