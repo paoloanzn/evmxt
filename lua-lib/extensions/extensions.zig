@@ -26,6 +26,7 @@ pub const Lua = kernel.lua.Lua;
 const extensions = .{
     .compiler = @import("compiler.zig"),
     .uniswap_v3 = @import("uniswap_v3.zig"),
+    .view = @import("view.zig"),
     .wallet = @import("wallet.zig"),
 };
 

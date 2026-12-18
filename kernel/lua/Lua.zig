@@ -17,12 +17,20 @@ const Lua = @This();
 L: *c.lua_State,
 
 /// A state whose memory comes from `gpa`, with the same panic and warning
-/// handlers as luaL_newstate. `gpa` must outlive the state.
+/// handlers as luaL_newstate. `gpa` must outlive the state. Its collector
+/// is generational: most of what a step makes dies young, and a young
+/// collection skips the old values.
 pub fn init(gpa: *const std.mem.Allocator) ?Lua {
     const L = c.lua_newstate(alloc, @constCast(gpa), c.luaL_makeseed(null)) orelse return null;
     _ = c.lua_atpanic(L, panic);
     c.lua_setwarnf(L, warnOff, L);
+    _ = c.lua_gc(L, c.LUA_GCGEN);
     return .{ .L = L };
+}
+
+/// A full garbage collection.
+pub fn collect(l: Lua) void {
+    _ = c.lua_gc(l.L, c.LUA_GCCOLLECT);
 }
 
 pub fn close(l: Lua) void {
@@ -229,9 +237,10 @@ pub fn pushValue(l: Lua, index: c_int) void {
     c.lua_pushvalue(l.L, index);
 }
 
-/// Move the top value to `index`, shifting the values above it up.
-pub fn insert(l: Lua, index: c_int) void {
-    c.lua_rotate(l.L, index, 1);
+/// Pop a value into upvalue `n` of the function at `index`. False if the
+/// function has no such upvalue.
+pub fn setUpvalue(l: Lua, index: c_int, n: c_int) bool {
+    return c.lua_setupvalue(l.L, index, n) != null;
 }
 
 /// Pop `n` values from `from` and push them onto `l`, a thread of the same state.
@@ -239,28 +248,27 @@ pub fn xmove(from: Lua, l: Lua, n: c_int) void {
     c.lua_xmove(from.L, l.L, n);
 }
 
-pub fn isNumber(l: Lua, index: c_int) bool {
-    return l.typeOf(index) == .number;
-}
-
 /// The value as a float, or null if it is not a number. Strings are not converted.
 pub fn toNumber(l: Lua, index: c_int) ?f64 {
-    if (!l.isNumber(index)) return null;
+    if (l.typeOf(index) != .number) return null;
     return c.lua_tonumberx(l.L, index, null);
 }
 
-pub fn pushLightUserdata(l: Lua, pointer: *anyopaque) void {
-    c.lua_pushlightuserdata(l.L, pointer);
+/// Push a new full userdata of `size` bytes, with `user_values` user
+/// values. Lua aligns it for its numbers and pointers (LUAI_MAXALIGN).
+pub fn newUserdata(l: Lua, size: usize, user_values: c_int) [*]align(8) u8 {
+    return @ptrCast(@alignCast(c.lua_newuserdatauv(l.L, size, user_values).?));
 }
 
-/// The address of a full or light userdata, or null.
-pub fn toUserdata(l: Lua, index: c_int) ?*anyopaque {
-    return c.lua_touserdata(l.L, index);
+/// Push the `n`th user value of the userdata at `index`.
+pub fn getUserValue(l: Lua, index: c_int, n: c_int) Type {
+    return @fromBackingInt(@intCast(c.lua_getiuservalue(l.L, index, n)));
 }
 
-/// Push a new full userdata of `size` bytes, aligned for any C type.
-pub fn newUserdata(l: Lua, size: usize) [*]align(16) u8 {
-    return @ptrCast(@alignCast(c.lua_newuserdatauv(l.L, size, 0).?));
+/// Pop a value into the `n`th user value of the userdata at `index`.
+/// False if the userdata has no such value.
+pub fn setUserValue(l: Lua, index: c_int, n: c_int) bool {
+    return c.lua_setiuservalue(l.L, index, n) != 0;
 }
 
 /// Push the registry's metatable `name`, creating it if needed. Returns
@@ -279,43 +287,6 @@ pub fn testUserdata(l: Lua, index: c_int, name: [:0]const u8) ?*anyopaque {
     return c.luaL_testudata(l.L, index, name);
 }
 
-/// Set package.preload[name] to `open`, so that require(name) calls it.
-pub fn preload(l: Lua, name: [:0]const u8, open: c.lua_CFunction) void {
-    _ = c.lua_getglobal(l.L, "package");
-    _ = c.lua_getfield(l.L, -1, "preload");
-    c.lua_pushcclosure(l.L, open, 0);
-    c.lua_setfield(l.L, -2, name);
-    c.lua_settop(l.L, -3);
-}
-
-/// Registry[key] = top value, popping it.
-pub fn setRegistry(l: Lua, key: [:0]const u8) void {
-    c.lua_setfield(l.L, c.LUA_REGISTRYINDEX, key);
-}
-
-/// Push Registry[key].
-pub fn getRegistry(l: Lua, key: [:0]const u8) Type {
-    return @fromBackingInt(@intCast(c.lua_getfield(l.L, c.LUA_REGISTRYINDEX, key)));
-}
-
-/// Pop a value into the registry slot of an existing reference.
-pub fn rawSetRef(l: Lua, reference: c_int) void {
-    c.lua_rawseti(l.L, c.LUA_REGISTRYINDEX, reference);
-}
-
-/// Drop the registry reference `reference`.
-pub fn unref(l: Lua, reference: c_int) void {
-    c.luaL_unref(l.L, c.LUA_REGISTRYINDEX, reference);
-}
-
-/// luaL_error with a plain message: raise it, with the caller's position.
-pub fn raiseMessage(l: Lua, message: []const u8) noreturn {
-    l.pushWhere(1);
-    l.pushString(message);
-    l.concat(2);
-    l.raise();
-}
-
 // Registry.
 
 /// Pop a value into the registry and return its reference.
@@ -326,6 +297,16 @@ pub fn ref(l: Lua) c_int {
 /// Push the registry value `reference` names.
 pub fn pushRef(l: Lua, reference: c_int) void {
     _ = c.lua_rawgeti(l.L, c.LUA_REGISTRYINDEX, reference);
+}
+
+/// Pop a value into the registry slot of an existing reference.
+pub fn rawSetRef(l: Lua, reference: c_int) void {
+    c.lua_rawseti(l.L, c.LUA_REGISTRYINDEX, reference);
+}
+
+/// Drop the registry reference `reference`.
+pub fn unref(l: Lua, reference: c_int) void {
+    c.luaL_unref(l.L, c.LUA_REGISTRYINDEX, reference);
 }
 
 // Functions called from Lua. These raise the standard Lua errors.

@@ -441,3 +441,68 @@ expect_process 'T7.10: a script line that names no window or widget is reported 
 closed at	1
 STDOUT
 STDERR
+
+# A window slot keeps its Lua state for the run, but each window file runs
+# in its own environment: the next window in the slot sees none of the
+# globals of the last.
+
+cat > ui/opener.lua <<'LUA'
+local v = require("lua-lib.ui.view")
+local layout = v.compile(v.column {
+    v.button { id = "first", label = "First" },
+    v.button { id = "second", label = "Second" },
+})
+return {
+    title = "Opener",
+    update = function(state, events, fx)
+        for _, e in ipairs(events) do
+            if e.kind == "click" then fx.open("ui/" .. e.id .. ".lua") end
+        end
+        return state
+    end,
+    view = function() return layout({}) end,
+}
+LUA
+cat > ui/first.lua <<'LUA'
+leak = "first"
+local v = require("lua-lib.ui.view")
+local layout = v.compile(v.button { id = "done", label = "Done" })
+return {
+    title = "First",
+    update = function(state, events, fx) fx.close() return state end,
+    view = function() return layout({}) end,
+}
+LUA
+cat > ui/second.lua <<'LUA'
+local v = require("lua-lib.ui.view")
+local layout = v.compile(v.text { value = "leak" })
+return {
+    title = "Second",
+    init = function() return { leak = tostring(leak) } end,
+    update = function(state) return state end,
+    view = function(state) return layout(state) end,
+}
+LUA
+cat > program.lua <<'LUA'
+return { main = function() require("lua-lib.ui.window").open("ui/opener.lua") end }
+LUA
+cat > ui.script <<'SCRIPT'
+click Opener first
+click First done
+click Opener second
+SCRIPT
+expect_process 'T7.11: a window does not see the globals of the window before it in its slot' 0 \
+    ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+[Opener]
+  column
+    button first "First"
+    button second "Second"
+> click Opener first
+[First]
+  button done "Done"
+> click First done
+> click Opener second
+[Second]
+  text "nil"
+STDOUT
+STDERR

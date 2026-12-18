@@ -1,7 +1,7 @@
 //! The UI: windows that Lua fills, drawn on the process's main thread by a
 //! Backend chosen at compile time.
 //!
-//! Each window runs its own Lua state on its own thread (see
+//! Each window runs in its slot's Lua state on its own thread (see
 //! kernel/runtime.zig): its `update` turns events into a new state, and its
 //! `view` fills a compiled `View` with values. The UI thread draws the
 //! latest Frame of every window and turns input into events. It is the
@@ -105,12 +105,12 @@ pub fn Thread(comptime Backend: type) type {
                 .windows = &windows[0],
                 .font = &font[0],
                 .font_scratch = try static.alignedAlloc(u8, .@"16", font_scratch_size),
-                .draw = .init(
-                    try static.alloc(DrawList.Vertex, max_vertices),
-                    try static.alloc(u32, max_vertices * 6 / 4),
-                    try static.alloc(DrawList.Command, max_commands),
-                    &font[0],
-                ),
+                .draw = .{
+                    .vertices = try static.alloc(DrawList.Vertex, max_vertices),
+                    .indices = try static.alloc(u32, max_vertices * 6 / 4),
+                    .commands = try static.alloc(DrawList.Command, max_commands),
+                    .font = &font[0],
+                },
                 .input = &(try static.alloc(Input, 1))[0],
             };
             try t.backend.init(static, io, config);
@@ -145,10 +145,6 @@ pub fn Thread(comptime Backend: type) type {
             t.signal.notify(t.io);
         }
 
-        pub fn indexOf(t: *const Self, w: *const Window) u32 {
-            return @intCast(w - &t.windows[0]);
-        }
-
         /// Run until the program is `done` and every window has closed, or
         /// until the run stops. `start(context, slot)` runs a window's Lua
         /// thread; this thread spawns it when the window is requested.
@@ -165,7 +161,7 @@ pub fn Thread(comptime Backend: type) type {
                         .requested => {
                             if (w.thread == null) {
                                 w.thread = io.concurrent(start, .{ context, @as(u32, @intCast(i)) }) catch {
-                                    outcome.fail("failed to start the thread of window {s}", .{w.pathText()});
+                                    outcome.fail("failed to start the thread of window {s}", .{w.path[0..w.path_len]});
                                     return t.stop();
                                 };
                             }
@@ -214,7 +210,7 @@ pub fn Thread(comptime Backend: type) type {
                 t.font_ready = true;
             }
             var title: [129]u8 = undefined;
-            @memcpy(title[0..w.title_len], w.titleText());
+            @memcpy(title[0..w.title_len], w.title[0..w.title_len]);
             title[w.title_len] = 0;
             const spec: Spec = .{ .window = slot, .title = title[0..w.title_len :0], .width = w.width, .height = w.height };
             var message: Diagnostic = .{};
@@ -241,7 +237,7 @@ pub fn Thread(comptime Backend: type) type {
                 if (w.state.load(.acquire) != .open) continue;
                 var n: usize = 0;
                 var closed = false;
-                for (t.input.slice()) |event| {
+                for (t.input.events[0..t.input.count]) |event| {
                     if (event.window() != i) continue;
                     if (event == .close) closed = true;
                     mine[n] = event;
@@ -280,8 +276,14 @@ fn checkBackend(comptime T: type) void {
         else => @compileError(name ++ " is not a UI backend: it is not a struct"),
     }
     inline for (.{ "Surface", "Config" }) |decl| {
-        if (!@hasDecl(T, decl)) @compileError("UI backend " ++ name ++ " needs `pub const " ++ decl ++ "`");
+        if (!@hasDecl(T, decl) or @TypeOf(@field(T, decl)) != type) @compileError("UI backend " ++ name ++ " needs the type `pub const " ++ decl ++ "`");
     }
+    if (@typeInfo(T.Config) != .@"struct") @compileError("UI backend " ++ name ++ ".Config must be a struct");
+    const config = @typeInfo(T.Config).@"struct";
+    inline for (config.field_names, config.field_attrs) |field, attrs| {
+        if (attrs.default_value_ptr == null) @compileError("UI backend " ++ name ++ ".Config." ++ field ++ " needs a default");
+    }
+    if (@hasDecl(T, "static_size") and @TypeOf(T.static_size) != usize) @compileError("UI backend " ++ name ++ ".static_size must be a usize");
     expectFn(T, "init", fn (*T, Static, std.Io, T.Config) Static.Error!void, true);
     expectFn(T, "open", fn (*T, *const Spec, *const Font.Atlas, *Diagnostic) Diagnostic.Error!T.Surface, true);
     expectFn(T, "close", fn (*T, T.Surface) void, true);

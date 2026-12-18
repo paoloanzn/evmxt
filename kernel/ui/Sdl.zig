@@ -221,13 +221,13 @@ pub fn present(s: *Sdl, surface: Surface, draw: *const DrawList, _: *const View.
     _ = c.SDL_SetRenderClipRect(renderer, null);
     _ = c.SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     _ = c.SDL_RenderClear(renderer);
-    const vertices = draw.vertexSlice();
-    const indices = draw.indexSlice();
+    const vertices = draw.vertices[0..draw.vertex_count];
+    const indices = draw.indices[0..draw.index_count];
     // DrawList.Vertex is laid out as SDL_Vertex.
     comptime std.debug.assert(@sizeOf(DrawList.Vertex) == @sizeOf(c.SDL_Vertex));
     const sdl_vertices: [*]const c.SDL_Vertex = @ptrCast(vertices.ptr);
     const sdl_indices: [*]const c_int = @ptrCast(indices.ptr);
-    for (draw.commandSlice()) |command| {
+    for (draw.commands[0..draw.command_count]) |command| {
         if (command.count == 0) continue;
         const r = command.clip;
         const x0 = @floor(r.x);

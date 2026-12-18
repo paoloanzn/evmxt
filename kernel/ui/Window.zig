@@ -68,6 +68,8 @@ height: f32 = 640,
 // The Lua thread only.
 back: u8 = 0,
 serial: u64 = 0,
+/// The hash of the last Frame published, so that an equal one is not.
+published_hash: ?u64 = null,
 
 // The UI thread only.
 thread: ?std.Io.Future(void) = null,
@@ -90,14 +92,6 @@ pub const Event = struct {
 
     pub const Kind = enum { click, change, submit, close };
     pub const Value = enum { none, text, true, false };
-
-    pub fn idText(e: *const Event) []const u8 {
-        return e.id[0..e.id_len];
-    }
-
-    pub fn textValue(e: *const Event) []const u8 {
-        return e.text[0..e.text_len];
-    }
 };
 
 /// Reset a free slot for a new window, before it is `requested`.
@@ -116,17 +110,10 @@ pub fn prepare(w: *Window, path: []const u8) bool {
     w.back = 0;
     w.front = 2;
     w.serial = 0;
-    for (&w.frames) |*f| f.frame = .{ .items = &.{}, .pool = &.{} };
+    w.published_hash = null;
+    for (&w.frames) |*f| f.frame = .{};
     w.widgets = .{};
     return true;
-}
-
-pub fn pathText(w: *const Window) []const u8 {
-    return w.path[0..w.path_len];
-}
-
-pub fn titleText(w: *const Window) []const u8 {
-    return w.title[0..w.title_len];
 }
 
 // The Lua thread's side.
@@ -292,13 +279,13 @@ fn measure(g: *Widgets, f: *const View.Frame, font: *const Font, i: usize) [2]f3
             along += @max(0, n - 1) * gapOf(item);
             break :size if (item.kind == .column) .{ across, along } else .{ along, across };
         },
-        .text, .number => .{ font.measure(f.text(item.text)), font.line_height },
-        .button => .{ font.measure(f.text(item.text)) + 28, control_height },
+        .text, .number => .{ font.measure(item.text), font.line_height },
+        .button => .{ font.measure(item.text) + 28, control_height },
         .input => .{ 160, control_height },
-        .toggle => .{ 26 + font.measure(f.text(item.text)), control_height },
+        .toggle => .{ 26 + font.measure(item.text), control_height },
         .select => size: {
             var width: f32 = 0;
-            var options = std.mem.splitScalar(u8, f.text(item.aux), View.separator);
+            var options = std.mem.splitScalar(u8, item.aux, View.separator);
             while (options.next()) |option| width += font.measure(option) + 24;
             break :size .{ width, control_height };
         },
@@ -379,10 +366,9 @@ fn byKey(f: *const View.Frame, key: u64) ?usize {
     return null;
 }
 
-fn eventFor(w: *const Window, f: *const View.Frame, item: *const View.Item, kind: Event.Kind) Event {
-    _ = w;
+fn eventFor(item: *const View.Item, kind: Event.Kind) Event {
     var e: Event = .{ .kind = kind, .index = item.index };
-    const id = f.text(item.id);
+    const id = item.id;
     e.id_len = @intCast(@min(id.len, e.id.len));
     @memcpy(e.id[0..e.id_len], id[0..e.id_len]);
     return e;
@@ -400,15 +386,15 @@ fn focusInput(w: *Window, f: *const View.Frame, i: usize) void {
     const g = &w.widgets;
     const item = &f.items[i];
     g.focus = item.key;
-    const text = f.text(item.text);
+    const text = item.text;
     g.edit_len = @intCast(@min(text.len, g.edit.len));
     @memcpy(g.edit[0..g.edit_len], text[0..g.edit_len]);
 }
 
 /// The option of a select at x, or null.
-fn optionAt(f: *const View.Frame, item: *const View.Item, r: Rect, font: *const Font, x: f32) ?[]const u8 {
+fn optionAt(item: *const View.Item, r: Rect, font: *const Font, x: f32) ?[]const u8 {
     var left = r.x;
-    var options = std.mem.splitScalar(u8, f.text(item.aux), View.separator);
+    var options = std.mem.splitScalar(u8, item.aux, View.separator);
     while (options.next()) |option| {
         const width = font.measure(option) + 24;
         if (x >= left and x < left + width) return option;
@@ -448,14 +434,14 @@ fn handle(w: *Window, ctx: Context, f: *const View.Frame, input: *const Input.Ev
             const item = &f.items[i];
             if (item.key != g.active or item.flag and item.kind != .toggle) return;
             switch (item.kind) {
-                .button => w.post(io, w.eventFor(f, item, .click)),
+                .button => w.post(io, eventFor(item, .click)),
                 .toggle => {
-                    var e = w.eventFor(f, item, .change);
+                    var e = eventFor(item, .change);
                     e.value = if (item.flag) .false else .true;
                     w.post(io, e);
                 },
-                .select => if (optionAt(f, item, g.rects[i], ctx.font, p.x)) |option| {
-                    w.post(io, withText(w.eventFor(f, item, .change), option));
+                .select => if (optionAt(item, g.rects[i], ctx.font, p.x)) |option| {
+                    w.post(io, withText(eventFor(item, .change), option));
                 },
                 else => {},
             }
@@ -477,7 +463,7 @@ fn handle(w: *Window, ctx: Context, f: *const View.Frame, input: *const Input.Ev
             @memcpy(g.edit[g.edit_len..][0..bytes.len], bytes);
             g.edit_len += @intCast(bytes.len);
             g.dirty = true;
-            w.post(io, withText(w.eventFor(f, &f.items[i], .change), g.edit[0..g.edit_len]));
+            w.post(io, withText(eventFor(&f.items[i], .change), g.edit[0..g.edit_len]));
         },
         .key => |k| {
             const i = byKey(f, g.focus) orelse return;
@@ -488,10 +474,10 @@ fn handle(w: *Window, ctx: Context, f: *const View.Frame, input: *const Input.Ev
                     var at = g.edit_len - 1;
                     while (at > 0 and g.edit[at] & 0xc0 == 0x80) at -= 1;
                     g.edit_len = at;
-                    w.post(io, withText(w.eventFor(f, &f.items[i], .change), g.edit[0..g.edit_len]));
+                    w.post(io, withText(eventFor(&f.items[i], .change), g.edit[0..g.edit_len]));
                 },
                 .enter => {
-                    w.post(io, withText(w.eventFor(f, &f.items[i], .submit), g.edit[0..g.edit_len]));
+                    w.post(io, withText(eventFor(&f.items[i], .submit), g.edit[0..g.edit_len]));
                     g.focus = 0;
                 },
                 .escape => g.focus = 0,
@@ -511,26 +497,26 @@ fn handle(w: *Window, ctx: Context, f: *const View.Frame, input: *const Input.Ev
             g.dirty = true;
         },
         .close => {},
-        .act => |a| w.act(ctx, f, a),
+        .act => |*a| w.act(ctx, f, a),
     }
 }
 
 /// A scripted action on the widget named by id (Headless).
-fn act(w: *Window, ctx: Context, f: *const View.Frame, a: anytype) void {
+fn act(w: *Window, ctx: Context, f: *const View.Frame, a: *const Input.Act) void {
     const id = a.id[0..a.id_len];
     const text = a.text[0..a.text_len];
     for (f.items) |*item| {
-        if (!std.mem.eql(u8, f.text(item.id), id)) continue;
+        if (!std.mem.eql(u8, item.id, id)) continue;
         if (a.index != 0 and item.index != a.index) continue;
         w.widgets.dirty = true;
         if (item.flag and item.kind != .toggle) return; // disabled
         switch (a.action) {
-            .click => if (item.kind == .button) w.post(ctx.io, w.eventFor(f, item, .click)),
-            .type => w.post(ctx.io, withText(w.eventFor(f, item, .change), text)),
-            .submit => w.post(ctx.io, withText(w.eventFor(f, item, .submit), if (text.len == 0) f.text(item.text) else text)),
-            .choose => w.post(ctx.io, withText(w.eventFor(f, item, .change), text)),
+            .click => if (item.kind == .button) w.post(ctx.io, eventFor(item, .click)),
+            .type => w.post(ctx.io, withText(eventFor(item, .change), text)),
+            .submit => w.post(ctx.io, withText(eventFor(item, .submit), if (text.len == 0) item.text else text)),
+            .choose => w.post(ctx.io, withText(eventFor(item, .change), text)),
             .toggle => {
-                var e = w.eventFor(f, item, .change);
+                var e = eventFor(item, .change);
                 e.value = if (item.flag) .false else .true;
                 w.post(ctx.io, e);
             },
@@ -553,24 +539,24 @@ fn draw(w: *Window, ctx: Context, f: *const View.Frame, d: *DrawList) void {
         const hovered = item.key == g.hover and !item.flag;
         switch (item.kind) {
             .column, .row, .spacer, .cell, .each, .when => {},
-            .text => _ = d.text(r.x, ty, f.text(item.text), theme.text),
-            .number => _ = d.text(r.x, ty, f.text(item.text), theme.text),
+            .text => _ = d.text(r.x, ty, item.text, theme.text),
+            .number => _ = d.text(r.x, ty, item.text, theme.text),
             .separator => d.fill(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, theme.border),
             .button => {
                 const pressed = item.key == g.active;
                 const color = if (item.flag) theme.panel else if (pressed) theme.accent else if (hovered) theme.accent_hover else theme.accent;
                 d.fill(r, color);
-                const label = f.text(item.text);
+                const label = item.text;
                 _ = d.text(r.x + (r.w - font.measure(label)) / 2, ty, label, if (item.flag) theme.dim else theme.text);
             },
             .input => {
                 const focused = item.key == g.focus;
                 d.fill(r, if (hovered and !focused) theme.panel_hover else theme.panel);
                 d.outline(r, 1, if (focused) theme.accent else theme.border);
-                const shown = if (focused) g.edit[0..g.edit_len] else f.text(item.text);
+                const shown = if (focused) g.edit[0..g.edit_len] else item.text;
                 d.setClip(r.inset(2).intersect(view));
                 if (shown.len == 0 and !focused) {
-                    _ = d.text(r.x + 8, ty, f.text(item.aux), theme.dim);
+                    _ = d.text(r.x + 8, ty, item.aux, theme.dim);
                 } else {
                     const width = d.text(r.x + 8, ty, shown, if (item.flag) theme.dim else theme.text);
                     if (focused) d.fill(.{ .x = r.x + 9 + width, .y = ty, .w = 1, .h = font.line_height }, theme.text);
@@ -582,11 +568,11 @@ fn draw(w: *Window, ctx: Context, f: *const View.Frame, d: *DrawList) void {
                 d.fill(box, if (hovered) theme.panel_hover else theme.panel);
                 d.outline(box, 1, theme.border);
                 if (item.flag) d.fill(box.inset(4), theme.accent);
-                _ = d.text(r.x + 26, ty, f.text(item.text), theme.text);
+                _ = d.text(r.x + 26, ty, item.text, theme.text);
             },
             .select => {
                 var left = r.x;
-                var options = std.mem.splitScalar(u8, f.text(item.aux), View.separator);
+                var options = std.mem.splitScalar(u8, item.aux, View.separator);
                 var n: i32 = 0;
                 while (options.next()) |option| : (n += 1) {
                     const width = font.measure(option) + 24;
@@ -610,7 +596,7 @@ fn drawTable(g: *Widgets, f: *const View.Frame, i: usize, d: *DrawList, font: *c
     const r = g.rects[i];
     const row_h = rowHeight(font);
     var columns: f32 = 0;
-    var titles = std.mem.splitScalar(u8, f.text(item.aux), View.separator);
+    var titles = std.mem.splitScalar(u8, item.aux, View.separator);
     while (titles.next()) |_| columns += 1;
     if (item.aux.len == 0) columns = 0;
     var child = i + 1;
@@ -618,7 +604,7 @@ fn drawTable(g: *Widgets, f: *const View.Frame, i: usize, d: *DrawList, font: *c
     if (columns == 0) return;
     const col_w = r.w / columns;
     d.fill(r, theme.panel);
-    titles = std.mem.splitScalar(u8, f.text(item.aux), View.separator);
+    titles = std.mem.splitScalar(u8, item.aux, View.separator);
     var c: f32 = 0;
     if (item.aux.len != 0) while (titles.next()) |title| : (c += 1) {
         _ = d.text(r.x + 8 + c * col_w, r.y + 3, title, theme.dim);
@@ -632,7 +618,7 @@ fn drawTable(g: *Widgets, f: *const View.Frame, i: usize, d: *DrawList, font: *c
         const cell = &f.items[child];
         const y = body.y + (@as(f32, @floatFromInt(cell.index)) - 1) * row_h - scroll;
         if (y + row_h < body.y or y > body.y + body.h) continue;
-        _ = d.text(r.x + 8 + (cell.hint - 1) * col_w, y + 3, f.text(cell.text), theme.text);
+        _ = d.text(r.x + 8 + (cell.hint - 1) * col_w, y + 3, cell.text, theme.text);
     }
     d.setClip(view);
 }

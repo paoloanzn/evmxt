@@ -19,7 +19,8 @@
 //! - the main thread is the UI (kernel/ui): it draws windows and reads
 //!   input, as some systems require of the main thread;
 //! - the program thread runs program.lua's `main`;
-//! - each window runs its own Lua state on its own thread;
+//! - each window runs on its own thread, in its slot's Lua state, made at
+//!   startup like every Lua state, with globals of its own;
 //! - the op thread runs every Op on the Machine, one at a time.
 //!
 //! Each Lua state talks to the op thread over its own lane: a `requests`
@@ -160,7 +161,6 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
         /// What every thread of one run shares.
         const Shared = struct {
             io: std.Io,
-            gpa: std.mem.Allocator,
             outcome: Diagnostic.Outcome = .{},
             machine: *Machine,
             lanes: [lane_count]Lane,
@@ -172,7 +172,10 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
             /// The program's lane wakes nobody: its thread waits on the channel.
             program_signal: Signal = .{},
             ui: *Ui,
-            builders: *[ui.max_windows]ui.View.Builder,
+            /// Each window slot's Lua state, made at startup. The windows
+            /// a slot runs one after another share it, each file in its
+            /// own environment.
+            vms: *const [ui.max_windows]Lua,
 
             /// Record a failure and stop the run.
             fn fail(s: *Shared, d: *const Diagnostic) void {
@@ -201,6 +204,16 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
             };
             defer vm.close();
             vm.openLibs();
+            var vms: [ui.max_windows]Lua = undefined;
+            for (&vms, 0..) |*window_vm, i| {
+                window_vm.* = Lua.init(&gpa) orelse {
+                    for (vms[0..i]) |made| made.close();
+                    Diagnostic.print(io, "failed to create a Lua state", .{});
+                    return false;
+                };
+                window_vm.openLibs();
+            }
+            defer for (vms) |window_vm| window_vm.close();
 
             const co = vm.newThread();
             if (!co.loadFile(program_path)) {
@@ -237,11 +250,10 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
 
             var shared: Shared = .{
                 .io = io,
-                .gpa = gpa,
                 .machine = &machine,
                 .lanes = undefined,
                 .ui = &the_ui,
-                .builders = &(static.alloc([ui.max_windows]ui.View.Builder, 1) catch return staticFull(io))[0],
+                .vms = &vms,
             };
             var items: [lane_count]struct { requests: []Requests.Item, results: []Results.Item } = undefined;
             for (&shared.lanes, &items, 0..) |*lane, *item, i| {
@@ -363,6 +375,12 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
                 vm.createTable(0, 0);
                 const effects = vm.ref();
                 return .{ .s = s, .vm = vm, .lane = lane, .window = window, .responses = responses, .tags = tags, .effects = effects };
+            }
+
+            fn deinit(c: *Client) void {
+                c.vm.unref(c.responses);
+                c.vm.unref(c.tags);
+                c.vm.unref(c.effects);
             }
 
             /// Stop the run with this message.
@@ -570,18 +588,15 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
                 w.state.store(.finished, .release);
                 s.ui.signal.notify(s.io);
             }
-            const vm = Lua.init(&s.gpa) orelse {
-                s.outcome.fail("failed to create a Lua state for {s}", .{w.pathText()});
-                s.stop();
-                return;
-            };
-            defer vm.close();
-            vm.openLibs();
-            lua.ui.install(vm, &s.builders[slot]);
+            const vm = s.vms[slot];
             var client: Client = .init(s, vm, &s.lanes[1 + slot], w);
             runWindow(&client, w) catch {};
             // Whatever happens, its Ops are back before its lane is reused.
             if (!s.outcome.isStopped()) client.drain() catch {};
+            // The next window in this slot starts with nothing of this one.
+            client.deinit();
+            vm.setTop(0);
+            vm.collect();
         }
 
         /// The window file's table and its state, as registry references.
@@ -590,7 +605,7 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
         fn runWindow(c: *Client, w: *ui.Window) Stop!void {
             const vm = c.vm;
             var path_z: [513]u8 = undefined;
-            @memcpy(path_z[0..w.path_len], w.pathText());
+            @memcpy(path_z[0..w.path_len], w.path[0..w.path_len]);
             path_z[w.path_len] = 0;
             const path = path_z[0..w.path_len :0];
 
@@ -598,9 +613,18 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
             const keep = vm.ref();
             defer vm.unref(keep);
             if (!co.loadFile(path)) return c.fail("failed to load window {s}: {s}", .{ path, co.toString(-1) orelse "(null)" });
+            // Its globals are its own: _ENV is a new table that reads
+            // through to the state's globals.
+            co.createTable(0, 0);
+            co.createTable(0, 1);
+            _ = co.getGlobal("_G");
+            co.setField(-2, "__index");
+            co.setMetatable(-2);
+            _ = co.setUpvalue(-2, 1);
             if (try c.drive(co, 0) < 1 or !co.isTable(-1)) return c.fail("window {s} must return a table", .{path});
             co.xmove(vm, 1);
             const window_ref = vm.ref();
+            defer vm.unref(window_ref);
             vm.pushRef(window_ref);
             inline for (.{ "update", "view" }) |name| {
                 if (vm.getField(-1, name) != .function) return c.fail("window {s} must have a function {s}", .{ path, name });
@@ -640,6 +664,7 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
                 w.pushProps(vm);
                 state_ref = vm.ref();
             }
+            defer vm.unref(state_ref);
             const refs: Refs = .{ .window = window_ref, .state = state_ref };
             try render(c, w, refs);
             w.state.store(.open, .release);
@@ -684,7 +709,7 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
                 vm.pushString(@tagName(e.kind));
                 vm.setField(-2, "kind");
                 if (e.id_len != 0) {
-                    vm.pushString(e.idText());
+                    vm.pushString(e.id[0..e.id_len]);
                     vm.setField(-2, "id");
                 }
                 if (e.index != 0) {
@@ -693,7 +718,7 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
                 }
                 switch (e.value) {
                     .none => {},
-                    .text => vm.pushString(e.textValue()),
+                    .text => vm.pushString(e.text[0..e.text_len]),
                     .true => vm.pushBoolean(true),
                     .false => vm.pushBoolean(false),
                 }
@@ -741,8 +766,10 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
             defer vm.pop(1);
             const n = try c.drive(f, 1);
             if (n < 2) return c.fail("view must return a compiled view and its values: return my_view(values)", .{});
-            const view = lua.ui.toView(f, -n) orelse return c.fail("view must return a compiled view and its values: return my_view(values)", .{});
-            _ = view.apply(f, -n + 1, w.backBuffer(), &c.message) catch return c.failed();
+            const frame = ui.View.apply(f, -n, -n + 1, w.backBuffer(), &c.message) catch return c.failed();
+            // An equal Frame changes nothing on screen: keep the one shown.
+            if (w.published_hash == frame.hash) return;
+            w.published_hash = frame.hash;
             w.publish();
         }
     };

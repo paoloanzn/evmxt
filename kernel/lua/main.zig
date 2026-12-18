@@ -7,7 +7,6 @@ const c = @import("c");
 
 pub const Lua = @import("Lua.zig");
 pub const codec = @import("codec.zig");
-pub const ui = @import("ui.zig");
 
 pub const Integer = c.lua_Integer;
 pub const max_integer: Integer = std.math.maxInt(Integer);
@@ -35,5 +34,4 @@ pub const Status = enum(c_int) {
 test {
     _ = Lua;
     _ = codec;
-    _ = ui;
 }

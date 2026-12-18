@@ -4,17 +4,17 @@
 
 const std = @import("std");
 const runtime = @import("runtime.zig");
-const Diagnostic = @import("Diagnostic.zig");
 const Lua = lua.Lua;
 
 // The kernel code lua-lib/extensions reuses, through the "kernel" module.
+pub const Diagnostic = @import("Diagnostic.zig");
 pub const crypto = @import("crypto/main.zig");
 pub const evm = @import("evm/main.zig");
 pub const hex = @import("hex.zig");
 pub const hyperliquid = @import("hyperliquid/main.zig");
 pub const lua = @import("lua/main.zig");
 pub const solana = @import("solana/main.zig");
-const ui = @import("ui/main.zig");
+pub const ui = @import("ui/main.zig");
 const build_options = @import("build_options");
 
 /// The chains program.lua runs against, each configured by its table in

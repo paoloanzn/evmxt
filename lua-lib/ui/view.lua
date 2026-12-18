@@ -79,12 +79,19 @@ function M.when(slot, node)
     return { kind = "when", cond = slot, node }
 end
 
+local native = assert(package.loadlib(
+    assert(debug.getinfo(1, "S").source:match("^@(.*/)")) .. "../extensions/extensions.so",
+    "luaopen_view_native"))()
+
 -- Compile a view once; call the result with the values for a frame. An
 -- error names the widget, at the line that compiled the view.
 function M.compile(tree)
-    local ok, view = pcall(require("kernel.ui").compile, tree)
-    if not ok then error(view, 2) end
-    return view
+    local ok, compiled = pcall(native.compile, tree)
+    if not ok then error(compiled, 2) end
+    return function(values)
+        if type(values) ~= "table" then error("a view takes a table of values", 2) end
+        return compiled, values
+    end
 end
 
 return M

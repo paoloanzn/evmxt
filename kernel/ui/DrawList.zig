@@ -74,10 +74,6 @@ pub const Command = struct {
     count: u32,
 };
 
-pub fn init(vertices: []Vertex, indices: []u32, commands: []Command, font: *const Font) DrawList {
-    return .{ .vertices = vertices, .indices = indices, .commands = commands, .font = font };
-}
-
 /// Start an empty frame clipped to `clip`.
 pub fn reset(d: *DrawList, clip: Rect) void {
     d.vertex_count = 0;
@@ -85,18 +81,6 @@ pub fn reset(d: *DrawList, clip: Rect) void {
     d.command_count = 0;
     d.truncated = false;
     d.setClip(clip);
-}
-
-pub fn vertexSlice(d: *const DrawList) []const Vertex {
-    return d.vertices[0..d.vertex_count];
-}
-
-pub fn indexSlice(d: *const DrawList) []const u32 {
-    return d.indices[0..d.index_count];
-}
-
-pub fn commandSlice(d: *const DrawList) []const Command {
-    return d.commands[0..d.command_count];
 }
 
 /// Draw what follows inside `clip`.
@@ -114,10 +98,6 @@ pub fn setClip(d: *DrawList, clip: Rect) void {
     }
     d.commands[d.command_count] = .{ .clip = clip, .first = d.index_count, .count = 0 };
     d.command_count += 1;
-}
-
-pub fn currentClip(d: *const DrawList) Rect {
-    return d.commands[d.command_count - 1].clip;
 }
 
 /// A quad from screen corners (x0, y0)-(x1, y1) and atlas corners.
@@ -171,18 +151,13 @@ pub fn text(d: *DrawList, x: f32, y: f32, bytes: []const u8, color: Color) f32 {
     return pen - x;
 }
 
-/// `text` right-aligned so that it ends at `right`.
-pub fn textRight(d: *DrawList, right: f32, y: f32, bytes: []const u8, color: Color) void {
-    _ = d.text(right - d.font.measure(bytes), y, bytes, color);
-}
-
 test "DrawList: quads land in the current clip command" {
     const font = try Font.testFont();
     defer std.testing.allocator.destroy(font);
     var vertices: [64]Vertex = undefined;
     var indices: [96]u32 = undefined;
     var commands: [4]Command = undefined;
-    var d: DrawList = .init(&vertices, &indices, &commands, font);
+    var d: DrawList = .{ .vertices = &vertices, .indices = &indices, .commands = &commands, .font = font };
     d.reset(.{ .w = 100, .h = 100 });
     d.fill(.{ .w = 10, .h = 10 }, .hex(0xffffff, 1));
     d.setClip(.{ .w = 50, .h = 50 });

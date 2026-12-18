@@ -11,10 +11,11 @@
         view = function(state) return compiled(values) end,
     }
 
-    The kernel runs each window in its own Lua state, on its own thread,
-    so a window shares nothing with program.lua or other windows but the
-    props it was opened with: plain data (nil, booleans, numbers, strings
-    and tables of them). The state starts as `init(props)`, or the props.
+    The kernel runs each window on its own thread, in a Lua state apart
+    from program.lua's and with globals of its own, so a window shares
+    nothing with program.lua or other windows but the props it was opened
+    with: plain data (nil, booleans, numbers, strings and tables of them).
+    The state starts as `init(props)`, or the props.
 
     The kernel calls `update` with every event since the last call, and
     then `view` with the new state. An event is a table with a `kind`:

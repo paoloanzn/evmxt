@@ -118,7 +118,9 @@ The cases pin down the following contract:
   the operation is sent; any other failure stops it at `main`'s next yield.
   Operations left when `main` returns run before the program exits.
 - **Windows:** `{ open = path, props = table }` opens a window file
-  (`lua-lib/ui/window.lua`) in its own Lua state. The file returns a
+  (`lua-lib/ui/window.lua`) in the Lua state of a free window slot, with
+  globals of its own: a window never sees those of the window that held
+  the slot before it. The file returns a
   `title`, `update(state, events, fx)` and `view(state)`, and optionally
   `init(props)`. Each batch of events runs `update`, then `view`. `fx.send`
   runs an Op whose result comes back as an `op` event; `fx.open` and
@@ -144,6 +146,7 @@ The cases pin down the following contract:
 | `004-rpc-reads.sh` | Chain ID, nonce, balances, slot, blockhash and `eth_call`: request params, result parsing, RPC and HTTP errors, missing wallet or node; exchange reads posted over WebSocket, their answers as Lua values, refusals and unreadable reads. | 36 |
 | `005-transactions.sh` | Signed EIP-1559 transfers and the nonce advancing; one signed transaction from a list of calls, a fresh blockhash per send, the wallet as only signer, unreadable targets; signed actions posted over WebSocket (the EIP-712 typed data each Call names, over the action's hash or its fields, vault, expiry, network fields, nonces from the clock), answers as Lua values, skipped messages, refusals and missing replies; missing prerequisites, rejected sends, invalid replies. | 38 |
 | `006-call-encoding.sh` | Compiled calls encoded as ABI calldata, Borsh instruction data and MessagePack actions: every type, nesting, prefixes, canonical decimals and hex, and argument errors that name their path. | 30 |
+| `007-ui.sh` | Windows drawn by the headless backend: views filled from state, scripted clicks, typing, choices and toggles, Ops sent as effects, windows opening and closing each other, globals not shared across a window slot, and failures that stop the run: a missing file, a view that does not compile, a missing title, an error in `update`, a failed Op, and script lines that name nothing. | 11 |
 
 Expected values were computed with implementations independent of stx:
 eth-account and eth_abi for EVM calldata, addresses, signed transactions and

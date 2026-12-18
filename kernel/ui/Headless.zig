@@ -66,7 +66,7 @@ const Shown = struct {
 const max_script = 64 * 1024;
 const max_page = 64 * 1024;
 
-pub const static_size = max_script + max_page + 4096;
+pub const static_size: usize = max_script + max_page + 4096;
 
 pub fn init(h: *Headless, static: Static, io: std.Io, config: Config) Static.Error!void {
     const out_buffer = try static.alloc(u8, 4096);
@@ -207,7 +207,7 @@ fn parse(h: *Headless, line: []const u8) ?Input.Event {
 fn hasWidget(s: *const Shown, id: []const u8, index: u32) bool {
     const frame = s.frame orelse return false;
     for (frame.items) |*item| {
-        if (item.kind == .cell or !std.mem.eql(u8, frame.text(item.id), id)) continue;
+        if (item.kind == .cell or !std.mem.eql(u8, item.id, id)) continue;
         if (index == 0 or item.index == index) return true;
     }
     return false;
@@ -224,21 +224,21 @@ fn printTree(w: *std.Io.Writer, s: *const Shown, frame: *const View.Frame) void 
                 w.splatByteAll(' ', 2 * depth + 2) catch return;
                 w.print("row {d}:", .{item.index}) catch return;
             }
-            w.print(" {s}", .{frame.text(item.text)}) catch return;
+            w.print(" {s}", .{item.text}) catch return;
             const next_is_cell = i + 1 < frame.items.len and frame.items[i + 1].kind == .cell and frame.items[i + 1].hint != 1;
             if (!next_is_cell) w.writeByte('\n') catch return;
             continue;
         }
         w.splatByteAll(' ', 2 * depth + 2) catch return;
         w.print("{t}", .{item.kind}) catch return;
-        if (item.id.len != 0) w.print(" {s}", .{frame.text(item.id)}) catch return;
+        if (item.id.len != 0) w.print(" {s}", .{item.id}) catch return;
         if (item.index != 0) w.print(":{d}", .{item.index}) catch return;
         switch (item.kind) {
-            .text, .number, .button => w.print(" \"{s}\"", .{frame.text(item.text)}) catch return,
-            .input => w.print(" \"{s}\" ({s})", .{ frame.text(item.text), frame.text(item.aux) }) catch return,
-            .toggle => w.print(" \"{s}\" {s}", .{ frame.text(item.text), if (item.flag) "on" else "off" }) catch return,
+            .text, .number, .button => w.print(" \"{s}\"", .{item.text}) catch return,
+            .input => w.print(" \"{s}\" ({s})", .{ item.text, item.aux }) catch return,
+            .toggle => w.print(" \"{s}\" {s}", .{ item.text, if (item.flag) "on" else "off" }) catch return,
             .select => {
-                var options = std.mem.splitScalar(u8, frame.text(item.aux), View.separator);
+                var options = std.mem.splitScalar(u8, item.aux, View.separator);
                 var n: i32 = 0;
                 while (options.next()) |option| : (n += 1) {
                     w.print("{s}{s}", .{ if (n == 0) " " else "|", option }) catch return;
@@ -246,7 +246,7 @@ fn printTree(w: *std.Io.Writer, s: *const Shown, frame: *const View.Frame) void 
                 }
             },
             .table => {
-                var titles = std.mem.splitScalar(u8, frame.text(item.aux), View.separator);
+                var titles = std.mem.splitScalar(u8, item.aux, View.separator);
                 while (titles.next()) |title| w.print(" {s}", .{title}) catch return;
             },
             else => {},

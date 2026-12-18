@@ -18,6 +18,18 @@ pub const Button = enum { left, right, middle };
 /// Headless only: what a script does to a widget, named by its id.
 pub const Action = enum { click, type, submit, choose, toggle };
 
+/// Act on the widget with `id` (and list position `index`, or 0 for the
+/// first) as a person would.
+pub const Act = struct {
+    window: u32,
+    action: Action,
+    id: [64]u8,
+    id_len: u8,
+    index: u32,
+    text: [256]u8,
+    text_len: u16,
+};
+
 pub const Event = union(enum) {
     pointer_move: struct { window: u32, x: f32, y: f32 },
     pointer_down: struct { window: u32, x: f32, y: f32, button: Button },
@@ -30,17 +42,8 @@ pub const Event = union(enum) {
     resize: struct { window: u32, width: f32, height: f32 },
     /// The person asked to close the window.
     close: struct { window: u32 },
-    /// Act on the widget with `id` (and list position `index`, or 0 for
-    /// the first) as a person would. Only Headless sends it.
-    act: struct {
-        window: u32,
-        action: Action,
-        id: [64]u8,
-        id_len: u8,
-        index: u32,
-        text: [256]u8,
-        text_len: u16,
-    },
+    /// Only Headless sends it.
+    act: Act,
 
     pub fn window(e: *const Event) u32 {
         return switch (e.*) {
@@ -56,12 +59,8 @@ pub fn add(input: *Input, event: Event) void {
     input.count += 1;
 }
 
-pub fn slice(input: *const Input) []const Event {
-    return input.events[0..input.count];
-}
-
 test "Input: events keep their window" {
     var input: Input = .{};
     input.add(.{ .wheel = .{ .window = 3, .dy = 1 } });
-    try std.testing.expectEqual(3, input.slice()[0].window());
+    try std.testing.expectEqual(3, input.events[0].window());
 }
