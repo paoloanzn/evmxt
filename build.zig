@@ -440,7 +440,7 @@ const sdl_dirs_linux: []const []const u8 = &.{
 const sdl_dirs_macos: []const []const u8 = &.{
     "src/core/unix",       "src/video/cocoa",   "src/render/metal",     "src/thread/pthread",
     "src/timer/unix",      "src/time/unix",     "src/loadso/dlopen",    "src/filesystem/cocoa",
-    "src/filesystem/posix", "src/locale/macos", "src/misc/macos",
+    "src/filesystem/posix", "src/locale/macos", "src/misc/macos",      "src/tray/cocoa",
 };
 
 fn buildSdl(b: *std.Build, dep: *std.Build.Dependency, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
