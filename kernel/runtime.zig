@@ -26,7 +26,7 @@ const codec = @import("lua/codec.zig");
 const datastruct = @import("datastruct/main.zig");
 const lua = @import("lua/main.zig");
 
-const ErrorMessage = @import("ErrorMessage.zig");
+const Error = @import("Error.zig");
 const Lua = lua.Lua;
 const Scratch = @import("Scratch.zig");
 const Static = @import("Static.zig");
@@ -53,7 +53,7 @@ pub fn printError(io: std.Io, comptime format: []const u8, args: anytype) void {
 const max_pending = 64;
 
 /// What operations fail with: a message, or scratch memory running out.
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Failure = Error.Failure || Scratch.Error;
 
 /// The runtime for one Machine: a type that owns the operations' state and
 /// services, and declares
@@ -64,7 +64,7 @@ pub const Error = ErrorMessage.Error || Scratch.Error;
 ///   Operation) type`, each operation's input and result, which
 ///   kernel/lua/codec.zig reads from and pushes to Lua;
 /// - `fn execute(*Machine, comptime op: Operation, *const Request(op),
-///   Scratch, *ErrorMessage) Error!Result(op)`, which runs one;
+///   Scratch, *Error) Failure!Result(op)`, which runs one;
 /// - `Config`, its settings from config.lua, a struct whose fields all have
 ///   defaults (see `codec.readConfig`);
 /// - `fn init(*Machine, std.mem.Allocator, Static, std.Io, *const
@@ -89,7 +89,7 @@ pub fn Runtime(comptime Machine: type) type {
         const Requests = datastruct.Channel(Request);
 
         /// What each Op returned, from the op thread back to the main thread.
-        const Results = datastruct.Channel(Error!Result);
+        const Results = datastruct.Channel(Failure!Result);
 
         /// The static region, reserved in the program image (.bss). Pages
         /// that are never touched cost nothing.
@@ -110,13 +110,13 @@ pub fn Runtime(comptime Machine: type) type {
 
         /// Read the input of `op` from the Op table at `index`, leaving the
         /// stack as it was.
-        fn read(op: Operation, co: Lua, index: c_int, s: Scratch, message: *ErrorMessage) Error!Request {
+        fn read(op: Operation, co: Lua, index: c_int, s: Scratch, message: *Error) Failure!Request {
             return switch (op) {
                 inline else => |tag| @unionInit(Request, @tagName(tag), try codec.read(Machine.Request(tag), @tagName(tag), co, index, s, message)),
             };
         }
 
-        fn execute(machine: *Machine, request: *const Request, s: Scratch, message: *ErrorMessage) Error!Result {
+        fn execute(machine: *Machine, request: *const Request, s: Scratch, message: *Error) Failure!Result {
             return switch (request.*) {
                 inline else => |*input, tag| @unionInit(Result, @tagName(tag), try machine.execute(tag, input, s, message)),
             };
@@ -223,7 +223,7 @@ pub fn Runtime(comptime Machine: type) type {
         const Executor = struct {
             io: std.Io,
             machine: *Machine,
-            message: ErrorMessage = .{},
+            message: Error = .{},
             /// The op thread frees each read Op once it has run.
             requests: Requests,
             /// The op thread runs each Op in a frame of this channel; the
@@ -272,7 +272,7 @@ pub fn Runtime(comptime Machine: type) type {
             /// Responses moved into Lua: promises 1 to `received`.
             received: lua.Integer = 0,
             /// Why an Op's input was refused.
-            message: ErrorMessage = .{},
+            message: Error = .{},
 
             const Stop = error{Stop};
 
@@ -340,7 +340,8 @@ pub fn Runtime(comptime Machine: type) type {
                     error.ScratchFull => p.fail("{t} needs more than {d} KiB of scratch memory", .{ op, e.requests.ring.frame_size >> 10 }),
                 };
                 defer wipe(&request);
-                e.requests.send(e.io, &frame, request) catch return p.fail("The op thread stopped", .{});
+                // Only shutdown closes the channel, and room was made above.
+                e.requests.send(e.io, &frame, request) catch |err| Error.panic("sending a request failed while the program runs: {t}", .{err});
                 p.sent += 1;
             }
 
@@ -364,10 +365,11 @@ pub fn Runtime(comptime Machine: type) type {
             fn collect(p: *Program, wait: bool) Stop!bool {
                 const co = p.co;
                 const e = p.executor;
+                // Only shutdown closes the channel.
                 const next: ?Results.Item = if (wait)
-                    e.results.receive(e.io) catch return p.fail("The op thread stopped", .{})
+                    e.results.receive(e.io) catch |err| Error.panic("receiving a result failed while the program runs: {t}", .{err})
                 else
-                    e.results.tryReceive(e.io) catch return p.fail("The op thread stopped", .{});
+                    e.results.tryReceive(e.io) catch |err| Error.panic("receiving a result failed while the program runs: {t}", .{err});
                 var done = next orelse return false;
                 var result = done.value catch return p.fail("{s}", .{e.message.text});
                 p.received += 1;
@@ -473,7 +475,7 @@ pub fn Set(comptime machines: anytype) type {
             return Member(op).Result(memberOperation(op));
         }
 
-        pub fn execute(set: *SetMachine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *ErrorMessage) Error!Result(op) {
+        pub fn execute(set: *SetMachine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *Error) Failure!Result(op) {
             return @field(set.machines, Member(op).name).execute(memberOperation(op), request, s, message);
         }
 
@@ -553,7 +555,7 @@ const Echo = struct {
     pub fn init(_: *Echo, _: std.mem.Allocator, _: Static, _: std.Io, _: *const std.process.Environ.Map, _: Config) Static.Error!void {}
     pub fn deinit(_: *Echo) void {}
 
-    pub fn execute(_: *Echo, comptime op: Operation, request: *const Request(op), s: Scratch, _: *ErrorMessage) Error!Result(op) {
+    pub fn execute(_: *Echo, comptime op: Operation, request: *const Request(op), s: Scratch, _: *Error) Failure!Result(op) {
         switch (op) {
             .echo => {
                 const copy = try s.alloc(u8, request.text.len);
@@ -576,7 +578,7 @@ test "Runtime: an operation from Lua input to Lua result" {
 
     var buffer: [256]u8 = undefined;
     var scratch_owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     var echo: Echo = .{};
     const request = try R.read(.echo, vm, -1, .init(&scratch_owner), &message);
     var result = try R.execute(&echo, &request, .init(&scratch_owner), &message);
@@ -609,7 +611,7 @@ const Counter = struct {
 
     pub fn deinit(_: *Counter) void {}
 
-    pub fn execute(c: *Counter, comptime _: Operation, _: *const void, _: Scratch, _: *ErrorMessage) Error!i64 {
+    pub fn execute(c: *Counter, comptime _: Operation, _: *const void, _: Scratch, _: *Error) Failure!i64 {
         c.count += 1;
         return c.count;
     }
@@ -631,7 +633,7 @@ test "Set: each operation runs on its own machine, under its machine's name" {
 
     var buffer: [256]u8 = undefined;
     var scratch_owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     try std.testing.expectEqual(41, try both.execute(.@"counter.next", &{}, .init(&scratch_owner), &message));
     try std.testing.expect(try both.execute(.@"echo.ping", &{}, .init(&scratch_owner), &message));
     try std.testing.expectEqual(42, try both.execute(.@"counter.next", &{}, .init(&scratch_owner), &message));

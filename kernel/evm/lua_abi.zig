@@ -14,7 +14,7 @@ const codec = @import("../lua/codec.zig");
 const eth = @import("eth.zig");
 const hex = @import("../hex.zig");
 const lua = @import("../lua/main.zig");
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Error = @import("../Error.zig");
 
 const Lua = lua.Lua;
 const Integer = lua.Integer;
@@ -36,7 +36,7 @@ const Kind = enum(Integer) {
     _,
 };
 
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Failure = Error.Failure || Scratch.Error;
 
 /// A contract call: the Op's destination, `Op.to`, and its compiled Call,
 /// `Op.data`, encoded as calldata in scratch.
@@ -49,7 +49,7 @@ pub const Call = struct {
     /// It reads its destination from Op.to.
     pub const takes_destination = true;
 
-    pub fn fromLua(co: Lua, op: c_int, data: c_int, s: Scratch, message: *ErrorMessage) Error!Call {
+    pub fn fromLua(co: Lua, op: c_int, data: c_int, s: Scratch, message: *Error) Failure!Call {
         if (!co.checkStack(1)) return message.fail("invalid call operation stack", .{});
         _ = co.rawGetField(op, "to");
         const to = hex.parseFixed(20, co.stringAt(-1) orelse "") orelse
@@ -61,7 +61,7 @@ pub const Call = struct {
 
 /// Encode the Call at `call_index` into scratch, leaving the Lua stack as it
 /// was. The value tree and the calldata both live in scratch.
-pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *ErrorMessage) Error![]u8 {
+pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *Error) Failure![]u8 {
     var reader: Reader = .{ .vm = vm, .scratch = s, .message = message };
     return reader.call(vm.absIndex(call_index));
 }
@@ -69,24 +69,24 @@ pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *ErrorMessage
 const Reader = struct {
     vm: Lua,
     scratch: Scratch,
-    message: *ErrorMessage,
+    message: *Error,
     /// Where the value being read sits, such as "argument #2.tuple[1][3]".
     path: [2048]u8 = undefined,
     path_len: usize = 0,
 
     /// Fail with the message prefixed by the current path, if any.
-    fn fail(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error {
+    fn fail(r: *Reader, comptime format: []const u8, args: anytype) Error.Failure {
         if (r.path_len == 0) return r.message.fail(format, args);
         return r.message.fail("{s}: " ++ format, .{r.path[0..r.path_len]} ++ args);
     }
 
-    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error!void {
+    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) Error.Failure!void {
         const added = std.fmt.bufPrint(r.path[r.path_len..], format, args) catch
             return r.fail("argument path is too long", .{});
         r.path_len += added.len;
     }
 
-    fn call(r: *Reader, call_index: c_int) Error![]u8 {
+    fn call(r: *Reader, call_index: c_int) Failure![]u8 {
         const vm = r.vm;
         const top = vm.getTop();
         defer vm.setTop(top);
@@ -127,7 +127,7 @@ const Reader = struct {
 
     /// Read the value at `value_index` as the type its descriptor names. The
     /// stack and the path are restored on return, whether it fails or not.
-    fn value(r: *Reader, descriptor_index: c_int, value_index: c_int, depth: usize) Error!Value {
+    fn value(r: *Reader, descriptor_index: c_int, value_index: c_int, depth: usize) Failure!Value {
         const vm = r.vm;
         const descriptor = vm.absIndex(descriptor_index);
         const at = vm.absIndex(value_index);
@@ -154,14 +154,14 @@ const Reader = struct {
         };
     }
 
-    fn address(r: *Reader, at: c_int) Error!Value {
+    fn address(r: *Reader, at: c_int) Failure!Value {
         const text = r.vm.stringAt(at) orelse return r.fail("expected address", .{});
         const bytes = hex.parseFixed(20, text) orelse
             return r.fail("expected address: 0x followed by 40 hex digits", .{});
         return .address(bytes);
     }
 
-    fn integer(r: *Reader, descriptor: c_int, at: c_int, kind: Kind) Error!Value {
+    fn integer(r: *Reader, descriptor: c_int, at: c_int, kind: Kind) Failure!Value {
         const vm = r.vm;
         const bits = r.integerField(descriptor, "bits") orelse 0;
         if (bits < 8 or bits > 256 or @rem(bits, 8) != 0) return r.fail("invalid integer descriptor width", .{});
@@ -186,7 +186,7 @@ const Reader = struct {
 
     /// Leading zero bytes are allowed, but bytes beyond the declared width
     /// must be zero. Every supported width is a whole number of bytes.
-    fn uintHex(r: *Reader, at: c_int, bits: Integer) Error!Value {
+    fn uintHex(r: *Reader, at: c_int, bits: Integer) Failure!Value {
         const text = r.vm.stringAt(at).?;
         var buffer: [32]u8 = undefined;
         const well_formed = text.len >= 3 and text.len <= 66 and text[0] == '0' and text[1] == 'x';
@@ -202,7 +202,7 @@ const Reader = struct {
         return .uintBytes(bytes);
     }
 
-    fn byteString(r: *Reader, descriptor: c_int, at: c_int, kind: Kind) Error!Value {
+    fn byteString(r: *Reader, descriptor: c_int, at: c_int, kind: Kind) Failure!Value {
         const data = r.vm.stringAt(at) orelse return r.fail("expected raw Lua string", .{});
         if (kind != .fixed_bytes) return .{ .bytes = data };
 
@@ -213,7 +213,7 @@ const Reader = struct {
     }
 
     /// Arrays share one element descriptor; a tuple has one per component.
-    fn container(r: *Reader, descriptor: c_int, at: c_int, kind: Kind, depth: usize) Error!Value {
+    fn container(r: *Reader, descriptor: c_int, at: c_int, kind: Kind, depth: usize) Failure!Value {
         const vm = r.vm;
         const count = try r.denseCount(at);
         const is_tuple = kind == .tuple;
@@ -258,7 +258,7 @@ const Reader = struct {
 
     /// The length of a table whose keys are exactly 1..n. Checking every key
     /// catches holes past the border Lua's raw length happens to pick.
-    fn denseCount(r: *Reader, index: c_int) Error!usize {
+    fn denseCount(r: *Reader, index: c_int) Failure!usize {
         const vm = r.vm;
         const table = vm.absIndex(index);
         if (!vm.isTable(table)) return r.fail("expected a dense positional table", .{});
@@ -294,7 +294,7 @@ const Reader = struct {
 };
 
 /// Run `code`, which returns a Call, and encode it.
-fn testEncode(code: [:0]const u8, message: *ErrorMessage) ![]u8 {
+fn testEncode(code: [:0]const u8, message: *Error) ![]u8 {
     const gpa = std.testing.allocator;
     const vm = Lua.init(&gpa) orelse return error.OutOfMemory;
     defer vm.close();
@@ -310,7 +310,7 @@ fn testEncode(code: [:0]const u8, message: *ErrorMessage) ![]u8 {
 }
 
 test "encodeCall: Call read from Lua" {
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     const calldata = try testEncode(
         \\return { selector = "\xa5\x64\x3b\xf2", values = { "dave", true, { 1, "0x02", 3 } }, params = {
         \\  { kind = 6, dynamic = true }, { kind = 2, dynamic = false },
@@ -369,7 +369,7 @@ test "encodeCall: error names the argument path" {
         },
     };
     for (cases) |case| {
-        var message: ErrorMessage = .{};
+        var message: Error = .{};
         try std.testing.expectError(error.OperationFailed, testEncode(case.code, &message));
         try std.testing.expectEqualStrings(case.message, message.text);
     }
