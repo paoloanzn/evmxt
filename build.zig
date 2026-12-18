@@ -466,6 +466,9 @@ fn buildSdl(b: *std.Build, dep: *std.Build.Dependency, target: std.Build.Resolve
     module.addIncludePath(dep.path("include"));
     module.addIncludePath(dep.path("src"));
     const flags: []const []const u8 = &.{ "-std=gnu11", "-fno-strict-aliasing" };
+    // SDL's Objective-C files need ARC, and use AppKit names that newer SDKs
+    // mark deprecated.
+    const objc_flags: []const []const u8 = &.{ "-fobjc-arc", "-Wno-deprecated-declarations" };
     const io = b.graph.io;
     for ([_][]const []const u8{ sdl_dirs_common, platform_dirs }) |dirs| {
         for (dirs) |path| {
@@ -476,20 +479,28 @@ fn buildSdl(b: *std.Build, dep: *std.Build.Dependency, target: std.Build.Resolve
             var dir = dep.builder.root.openDir(io, path, .{ .iterate = true }) catch |err|
                 std.debug.panic("cannot open SDL's {s}: {t}", .{ path, err });
             defer dir.close(io);
-            var files: std.ArrayList([]const u8) = .empty;
+            var c_files: std.ArrayList([]const u8) = .empty;
+            var objc_files: std.ArrayList([]const u8) = .empty;
             var entries = dir.iterate();
             while (entries.next(io) catch |err| std.debug.panic("cannot list SDL's {s}: {t}", .{ path, err })) |entry| {
                 if (entry.kind != .file) continue;
-                const objc = os == .macos and std.mem.endsWith(u8, entry.name, ".m");
-                if (!std.mem.endsWith(u8, entry.name, ".c") and !objc) continue;
+                const files = if (std.mem.endsWith(u8, entry.name, ".c"))
+                    &c_files
+                else if (os == .macos and std.mem.endsWith(u8, entry.name, ".m"))
+                    &objc_files
+                else
+                    continue;
                 files.append(b.allocator, b.dupe(entry.name)) catch @panic("OOM");
             }
-            std.mem.sortUnstable([]const u8, files.items, {}, struct {
-                fn lessThan(_: void, a: []const u8, z: []const u8) bool {
-                    return std.mem.lessThan(u8, a, z);
-                }
-            }.lessThan);
-            module.addCSourceFiles(.{ .root = dep.path(path), .files = files.items, .flags = flags });
+            for ([_]*std.ArrayList([]const u8){ &c_files, &objc_files }) |files| {
+                std.mem.sortUnstable([]const u8, files.items, {}, struct {
+                    fn lessThan(_: void, a: []const u8, z: []const u8) bool {
+                        return std.mem.lessThan(u8, a, z);
+                    }
+                }.lessThan);
+            }
+            module.addCSourceFiles(.{ .root = dep.path(path), .files = c_files.items, .flags = flags });
+            module.addCSourceFiles(.{ .root = dep.path(path), .files = objc_files.items, .flags = objc_flags });
         }
     }
     switch (os) {
