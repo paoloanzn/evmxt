@@ -114,9 +114,9 @@ The cases pin down the following contract:
   order, while `main` keeps going. Bad operation data stops the program when
   the operation is sent; any other failure stops it at `main`'s next yield.
   Operations left when `main` returns run before the program exits.
-- **Output:** Lua's `print` writes to stdout. Every kernel error is one line
-  on stderr, prefixed with `(c) error:` for kernel checks and `(lua) error:`
-  for Lua errors. Configuration errors have no prefix.
+- **Output:** Lua's `print` writes to stdout. Every error that stops the
+  program is one line on stderr, `error: <message>`, whether the kernel or
+  Lua raised it. A kernel bug crashes with `internal error: <message>`.
 
 | Exit status | Meaning |
 |---|---|

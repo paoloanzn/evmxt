@@ -165,7 +165,7 @@ LUA
 expect_process 'T3.6: wallet_create refuses a payload' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: evm.wallet_create does not accept data
+error: evm.wallet_create does not accept data
 STDERR
 
 cat > program.lua <<'LUA'
@@ -174,7 +174,7 @@ LUA
 expect_process 'T3.7: set_wallet requires a string key' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: evm.set_wallet requires a private_key
+error: evm.set_wallet requires a private_key
 STDERR
 
 # Each line is name|key.
@@ -191,7 +191,7 @@ LUA
     expect_process "T3.8: set_wallet rejects an invalid key ($name)" 1 \
         ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: invalid private_key or failed address derivation
+error: invalid private_key or failed address derivation
 STDERR
 done 5<<'KEYS'
 short|0x1234
@@ -368,7 +368,7 @@ LUA
 expect_process 'T3.16: solana.wallet_create refuses a payload' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: solana.wallet_create does not accept data
+error: solana.wallet_create does not accept data
 STDERR
 
 cat > program.lua <<'LUA'
@@ -377,7 +377,7 @@ LUA
 expect_process 'T3.17: solana.set_wallet requires a string key' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: solana.set_wallet requires a private_key
+error: solana.set_wallet requires a private_key
 STDERR
 
 # Each line is name|key. seed-only is the 32-byte seed alone; long is
@@ -395,7 +395,7 @@ LUA
     expect_process "T3.18: solana.set_wallet rejects a key that is not 64 bytes of base58 ($name)" 1 \
         ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: invalid private_key: expected a 64-byte Solana secret key in base58
+error: invalid private_key: expected a 64-byte Solana secret key in base58
 STDERR
 done 5<<'KEYS'
 seed-only|4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi
@@ -415,7 +415,7 @@ LUA
 expect_process 'T3.19: solana.set_wallet rejects a key whose public half does not match its seed' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: invalid private_key: its public key does not match its seed
+error: invalid private_key: its public key does not match its seed
 STDERR
 
 cat > program.lua <<'LUA'
@@ -470,7 +470,7 @@ LUA
 expect_process 'T3.22: an EVM wallet is not a Hyperliquid wallet' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: hyperliquid.call requires an active wallet
+error: hyperliquid.call requires an active wallet
 STDERR
 
 # Each line is name|key. zero is not a valid secp256k1 key.
@@ -479,7 +479,7 @@ while IFS='|' read -r name key <&5; do
     expect_process "T3.23: hyperliquid.set_wallet rejects an invalid key ($name)" 1 \
         ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: invalid private_key: expected a 32-byte secp256k1 key in hex
+error: invalid private_key: expected a 32-byte secp256k1 key in hex
 STDERR
 done 5<<'KEYS'
 short|0x1234

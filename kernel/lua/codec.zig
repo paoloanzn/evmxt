@@ -5,7 +5,7 @@
 //! Lua yielded. By type:
 //!
 //! - `void`: the data must be nil.
-//! - A type that declares `fromLua(co, op, data, s, message) Error!T` reads
+//! - A type that declares `fromLua(co, op, data, s, message) Failure!T` reads
 //!   itself, from the stack indices of the Op table and its data. If it
 //!   reads Op.to, it declares `takes_destination = true`.
 //! - A type that declares `parse(text: []const u8) ?T`: the data is a string.
@@ -27,13 +27,13 @@
 
 const std = @import("std");
 const lua = @import("main.zig");
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Error = @import("../Error.zig");
 const Scratch = @import("../Scratch.zig");
 
 const Lua = lua.Lua;
 const Integer = lua.Integer;
 
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Failure = Error.Failure || Scratch.Error;
 
 /// A Lua class: the module that returns it and its name in that module.
 pub const Class = struct {
@@ -59,7 +59,7 @@ pub fn shape(comptime T: type) Shape {
 
 /// Read the input of operation `name` from the Op table at `op`, leaving the
 /// stack as it was. Slices in the result point into `s`.
-pub fn read(comptime T: type, name: []const u8, co: Lua, op: c_int, s: Scratch, message: *ErrorMessage) Error!T {
+pub fn read(comptime T: type, name: []const u8, co: Lua, op: c_int, s: Scratch, message: *Error) Failure!T {
     comptime checkInput(T);
     const top = co.getTop();
     defer co.setTop(top);
@@ -94,7 +94,7 @@ pub fn read(comptime T: type, name: []const u8, co: Lua, op: c_int, s: Scratch, 
 /// table's fields, or is a string as `[:0]const u8`. A failure names the
 /// field by its `path`, as "<path>.<field> must be ...". Slices in the
 /// result point into `s`.
-pub fn readConfig(comptime T: type, comptime path: []const u8, co: Lua, index: c_int, s: Scratch, message: *ErrorMessage) Error!T {
+pub fn readConfig(comptime T: type, comptime path: []const u8, co: Lua, index: c_int, s: Scratch, message: *Error) Failure!T {
     const top = co.getTop();
     defer co.setTop(top);
     const table = co.absIndex(index);
@@ -187,7 +187,8 @@ pub fn push(co: Lua, comptime T: type, value: *const T) void {
 /// JSON text, which Lua receives as values: an object becomes a table of
 /// its members, an array a list of its elements, a number an integer when
 /// it is one in Lua's range and a float otherwise, and null nil, so null
-/// leaves a hole in a list. Only `init` makes one, so pushing it cannot fail.
+/// leaves a hole in a list. Only `init` makes one, so pushing one that fails
+/// is a programmer error.
 pub const Json = struct {
     text: []const u8,
 
@@ -222,7 +223,7 @@ pub const Json = struct {
         // The pieces of the string being read, on top of the stack.
         var pieces: c_int = 0;
         while (true) {
-            const token = scanner.next() catch unreachable;
+            const token = scanner.next() catch |err| Error.panic("Json.toLua: text that Json.init did not check: {t}", .{err});
             switch (token) {
                 .object_begin, .array_begin => {
                     co.createTable(0, 0);
@@ -342,7 +343,7 @@ const TestObject = struct {
 
 /// Run `code`, which returns an Op table, and read its input as T, with
 /// `scratch` as the operation's scratch memory.
-fn testRead(comptime T: type, code: [:0]const u8, scratch: []u8, message: *ErrorMessage) !T {
+fn testRead(comptime T: type, code: [:0]const u8, scratch: []u8, message: *Error) !T {
     const gpa = testing.allocator;
     const vm = Lua.init(&gpa) orelse return error.OutOfMemory;
     defer vm.close();
@@ -355,7 +356,7 @@ fn testRead(comptime T: type, code: [:0]const u8, scratch: []u8, message: *Error
 
 test "read: void takes nil only" {
     var scratch: [64]u8 = undefined;
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     try testRead(void, "return {}", &scratch, &message);
     try testing.expectError(error.OperationFailed, testRead(void, "return { data = 1 }", &scratch, &message));
     try testing.expectEqualStrings("op does not accept data", message.text);
@@ -363,7 +364,7 @@ test "read: void takes nil only" {
 
 test "read: a parse type reads a string" {
     var scratch: [64]u8 = undefined;
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     try testing.expectEqual(TestKey{ .bytes = "ab".* }, try testRead(TestKey, "return { data = 'ab' }", &scratch, &message));
     try testing.expectError(error.OperationFailed, testRead(TestKey, "return { data = 12 }", &scratch, &message));
     try testing.expectEqualStrings("op requires a key", message.text);
@@ -373,7 +374,7 @@ test "read: a parse type reads a string" {
 
 test "read: a struct reads a table by field name" {
     var scratch: [64]u8 = undefined;
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     const value = try testRead(TestObject, "return { data = { limit = 7, flag = true, fee = 'xyz', note = 'hi' } }", &scratch, &message);
     try testing.expectEqual(7, value.limit);
     try testing.expect(value.flag);
@@ -421,7 +422,7 @@ test "readConfig: defaults, nested tables and named failures" {
     defer vm.close();
     var scratch: [256]u8 = undefined;
     var scratch_owner: std.heap.FixedBufferAllocator = .init(&scratch);
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
 
     try testing.expect(vm.loadString("return { a = { url = 'http://a', retries = 5 }, other = 1 }") and vm.pcall(0, 1));
     const config = try readConfig(Config, "global_config", vm, -1, .init(&scratch_owner), &message);

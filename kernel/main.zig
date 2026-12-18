@@ -3,7 +3,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime.zig");
-const ErrorMessage = @import("ErrorMessage.zig");
+const Error = @import("Error.zig");
 const Lua = lua.Lua;
 
 // The kernel code lua-lib/extensions reuses, through the "kernel" module.
@@ -27,14 +27,14 @@ pub fn main(init: std.process.Init) u8 {
     const gpa = init.gpa;
 
     const config = Lua.init(&gpa) orelse {
-        runtime.printError(io, "Failed to create Lua state", .{});
+        runtime.printError(io, "failed to create Lua state", .{});
         return 1;
     };
     defer config.close();
     config.openLibs();
 
     if (!config.loadFile("config.lua") or !config.pcall(0, 0)) {
-        runtime.printError(io, "Failed to load configuration: {s}", .{config.toString(-1) orelse "non-string Lua error"});
+        runtime.printError(io, "failed to load config.lua: {s}", .{config.toString(-1) orelse "(error object is not a string)"});
         return 1;
     }
     if (config.getGlobal("global_config") != .table) {
@@ -44,7 +44,7 @@ pub fn main(init: std.process.Init) u8 {
     // The Machine borrows the configuration's text until the program ends.
     var config_text: [config_text_size]u8 = undefined;
     var config_owner: std.heap.FixedBufferAllocator = .init(&config_text);
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     const machine_config = lua.codec.readConfig(Machine.Config, "global_config", config, -1, .init(&config_owner), &message) catch |err| {
         switch (err) {
             error.OperationFailed => runtime.printError(io, "{s}", .{message.text}),
@@ -58,7 +58,7 @@ pub fn main(init: std.process.Init) u8 {
 test {
     _ = crypto;
     _ = @import("datastruct/main.zig");
-    _ = @import("ErrorMessage.zig");
+    _ = @import("Error.zig");
     _ = evm;
     _ = hex;
     _ = hyperliquid;

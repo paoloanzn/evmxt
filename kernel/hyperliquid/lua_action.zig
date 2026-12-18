@@ -24,12 +24,12 @@ const hex = @import("../hex.zig");
 const lua = @import("../lua/main.zig");
 const msgpack = @import("msgpack.zig");
 
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Error = @import("../Error.zig");
 const Integer = lua.Integer;
 const Lua = lua.Lua;
 const Scratch = @import("../Scratch.zig");
 
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Failure = Error.Failure || Scratch.Error;
 
 /// Type tags shared with lua-lib/hyperliquid/compiler.lua.
 const Kind = enum(Integer) {
@@ -127,7 +127,7 @@ pub const Action = struct {
     expires_after: ?u64,
     nonce: ?u64,
 
-    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *ErrorMessage) Error!Action {
+    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *Error) Failure!Action {
         var r: Reader = .{ .vm = co, .scratch = s, .message = message, .out = undefined };
         return r.action(co.absIndex(data));
     }
@@ -137,7 +137,7 @@ pub const Action = struct {
 pub const Query = struct {
     encoded: Encoded,
 
-    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *ErrorMessage) Error!Query {
+    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *Error) Failure!Query {
         var r: Reader = .{ .vm = co, .scratch = s, .message = message, .out = undefined };
         return r.query(co.absIndex(data));
     }
@@ -157,24 +157,24 @@ const Scalar = union(enum) {
 const Reader = struct {
     vm: Lua,
     scratch: Scratch,
-    message: *ErrorMessage,
+    message: *Error,
     out: *std.Io.Writer,
     /// Where the value being read sits, such as "orders[1].t.limit.tif".
     path: [2048]u8 = undefined,
     path_len: usize = 0,
 
-    fn fail(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error {
+    fn fail(r: *Reader, comptime format: []const u8, args: anytype) Error.Failure {
         if (r.path_len == 0) return r.message.fail(format, args);
         return r.message.fail("{s}: " ++ format, .{r.path[0..r.path_len]} ++ args);
     }
 
-    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error!void {
+    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) Error.Failure!void {
         const added = std.fmt.bufPrint(r.path[r.path_len..], format, args) catch
             return r.fail("field path is too long", .{});
         r.path_len += added.len;
     }
 
-    fn action(r: *Reader, data: c_int) Error!Action {
+    fn action(r: *Reader, data: c_int) Failure!Action {
         const vm = r.vm;
         const top = vm.getTop();
         defer vm.setTop(top);
@@ -224,7 +224,7 @@ const Reader = struct {
         return result;
     }
 
-    fn query(r: *Reader, data: c_int) Error!Query {
+    fn query(r: *Reader, data: c_int) Failure!Query {
         const vm = r.vm;
         const top = vm.getTop();
         defer vm.setTop(top);
@@ -245,7 +245,7 @@ const Reader = struct {
         return @intCast(n);
     }
 
-    fn call(r: *Reader, call_index: c_int) Error!struct { encoded: Encoded, signature: ?Signature } {
+    fn call(r: *Reader, call_index: c_int) Failure!struct { encoded: Encoded, signature: ?Signature } {
         const vm = r.vm;
         const top = vm.getTop();
         defer vm.setTop(top);
@@ -320,7 +320,7 @@ const Reader = struct {
 
     /// Read an EIP-712 struct, { type = "Name(...)", members = { ... } },
     /// whose field members take their values from the Call's.
-    fn typedStruct(r: *Reader, table: c_int, params: c_int, values: c_int) Error!Struct {
+    fn typedStruct(r: *Reader, table: c_int, params: c_int, values: c_int) Failure!Struct {
         const vm = r.vm;
         const top = vm.getTop();
         const path_len = r.path_len;
@@ -344,7 +344,7 @@ const Reader = struct {
         return .{ .type_hash = crypto.keccak256(type_text), .words = words };
     }
 
-    fn member(r: *Reader, at: c_int, params: c_int, values: c_int) Error!Word {
+    fn member(r: *Reader, at: c_int, params: c_int, values: c_int) Failure!Word {
         const vm = r.vm;
         const top = vm.getTop();
         defer vm.setTop(top);
@@ -399,7 +399,7 @@ const Reader = struct {
     }
 
     /// The words of a table's mainnet and testnet texts, which are strings.
-    fn networkWord(r: *Reader, at: c_int, eip712: Eip712) Error!Word {
+    fn networkWord(r: *Reader, at: c_int, eip712: Eip712) Failure!Word {
         if (eip712 != .string) return r.fail("a network text is an EIP-712 string", .{});
         return .{ .network = .{
             crypto.keccak256(try r.stringField(at, "mainnet", false)),
@@ -409,7 +409,7 @@ const Reader = struct {
 
     /// The UTF-8 string at `name` of the table at `at`, copied to scratch
     /// when the op thread reads it after the Lua value may be gone.
-    fn stringField(r: *Reader, at: c_int, comptime name: [:0]const u8, copy: bool) Error![]const u8 {
+    fn stringField(r: *Reader, at: c_int, comptime name: [:0]const u8, copy: bool) Failure![]const u8 {
         const vm = r.vm;
         _ = vm.rawGetField(at, name);
         defer vm.pop(1);
@@ -424,7 +424,7 @@ const Reader = struct {
     /// Whether field `i` of `fields` is written for `values`: present unless
     /// it is optional and nil or false. A field the Machine fills is always
     /// present; another required field that is nil fails.
-    fn isPresent(r: *Reader, fields: c_int, values: c_int, i: usize) Error!bool {
+    fn isPresent(r: *Reader, fields: c_int, values: c_int, i: usize) Failure!bool {
         const vm = r.vm;
         const top = vm.getTop();
         defer vm.setTop(top);
@@ -444,7 +444,7 @@ const Reader = struct {
     }
 
     /// Write the name of the field at `field` as its key, and add it to the path.
-    fn key(r: *Reader, field: c_int) Error!void {
+    fn key(r: *Reader, field: c_int) Failure!void {
         const vm = r.vm;
         _ = vm.rawGetField(field, "name");
         defer vm.pop(1);
@@ -453,7 +453,7 @@ const Reader = struct {
         try r.write(msgpack.string(r.out, name));
     }
 
-    fn kindOf(r: *Reader, field: c_int) Error!Kind {
+    fn kindOf(r: *Reader, field: c_int) Failure!Kind {
         const vm = r.vm;
         _ = vm.rawGetField(field, "type");
         defer vm.pop(1);
@@ -463,7 +463,7 @@ const Reader = struct {
 
     /// Write the value at `value_index` as the type its descriptor names.
     /// The stack and the path are restored on return, whether it fails or not.
-    fn value(r: *Reader, descriptor_index: c_int, value_index: c_int, depth: usize) Error!void {
+    fn value(r: *Reader, descriptor_index: c_int, value_index: c_int, depth: usize) Failure!void {
         const vm = r.vm;
         const descriptor = vm.absIndex(descriptor_index);
         const at = vm.absIndex(value_index);
@@ -522,7 +522,7 @@ const Reader = struct {
     }
 
     /// Read the scalar value at `at` as the type its descriptor names.
-    fn scalar(r: *Reader, descriptor: c_int, at: c_int) Error!Scalar {
+    fn scalar(r: *Reader, descriptor: c_int, at: c_int) Failure!Scalar {
         const vm = r.vm;
         const kind: Kind = @fromBackingInt(r.integerField(descriptor, "kind") orelse
             return r.fail("invalid descriptor kind", .{}));
@@ -561,7 +561,7 @@ const Reader = struct {
     }
 
     /// A decimal's canonical text, which is how the server writes it back.
-    fn decimal(r: *Reader, at: c_int) Error![]const u8 {
+    fn decimal(r: *Reader, at: c_int) Failure![]const u8 {
         const vm = r.vm;
         if (vm.isInteger(at)) {
             const n = vm.toInteger(at).?;
@@ -585,7 +585,7 @@ const Reader = struct {
         return std.mem.concat(r.scratch.allocator(), u8, &.{ whole, ".", fraction }) catch error.ScratchFull;
     }
 
-    fn writeScalar(r: *Reader, scalar_value: Scalar) Error!void {
+    fn writeScalar(r: *Reader, scalar_value: Scalar) Failure!void {
         switch (scalar_value) {
             .uint => |n| try r.write(msgpack.uint(r.out, n)),
             .int => |n| try r.write(msgpack.int(r.out, n)),
@@ -597,7 +597,7 @@ const Reader = struct {
 
     /// A value's EIP-712 word as `eip712`: a string by its hash, a uint and
     /// a bool as numbers, an address left-padded and bytes32 as it is.
-    fn word(r: *Reader, scalar_value: Scalar, eip712: Eip712) Error!Word {
+    fn word(r: *Reader, scalar_value: Scalar, eip712: Eip712) Failure!Word {
         var out: [32]u8 = @splat(0);
         switch (eip712) {
             .string => switch (scalar_value) {
@@ -626,7 +626,7 @@ const Reader = struct {
     }
 
     /// Turn a MessagePack write's failure into the operation's.
-    fn write(r: *Reader, result: anytype) Error!void {
+    fn write(r: *Reader, result: anytype) Failure!void {
         result catch |err| {
             if (err == error.WriteFailed) return error.ScratchFull;
             return r.fail("too long for MessagePack", .{});
@@ -635,7 +635,7 @@ const Reader = struct {
 
     /// The length of a table whose keys are exactly 1..n. Checking every key
     /// catches holes past the border Lua's raw length happens to pick.
-    fn denseCount(r: *Reader, index: c_int) Error!usize {
+    fn denseCount(r: *Reader, index: c_int) Failure!usize {
         const vm = r.vm;
         const table = vm.absIndex(index);
         if (!vm.isTable(table)) return r.fail("expected a dense positional table", .{});
@@ -667,7 +667,7 @@ const Reader = struct {
 const testing = std.testing;
 
 /// Run `code`, which returns an operation's data, and read it as T.
-fn testRead(comptime T: type, vm: Lua, code: [:0]const u8, s: Scratch, message: *ErrorMessage) (Error || error{TestUnexpectedResult})!T {
+fn testRead(comptime T: type, vm: Lua, code: [:0]const u8, s: Scratch, message: *Error) (Failure || error{TestUnexpectedResult})!T {
     try testing.expect(vm.loadString(code) and vm.pcall(0, 1));
     defer vm.pop(1);
     const top = vm.getTop();
@@ -691,7 +691,7 @@ test "Action: an order as MessagePack, in field order, with its typed data" {
     defer vm.close();
     var buffer: [8192]u8 = undefined;
     var owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     const action = try testRead(Action, vm,
         \\local uint, bool, decimal, string = { kind = 1 }, { kind = 3 }, { kind = 5 }, { kind = 4 }
         \\local function field(name, type, optional) return { name = name, type = type, optional = optional } end
@@ -735,7 +735,7 @@ test "Action: network and nonce fields are left for the Machine, and sign as mem
     defer vm.close();
     var buffer: [8192]u8 = undefined;
     var owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     const action = try testRead(Action, vm,
         \\return { { prefix = "usdSend", params = {
         \\    { name = "hyperliquidChain", type = { kind = 10, mainnet = "Mainnet", testnet = "Testnet" } },
@@ -772,7 +772,7 @@ test "Query: a read is its action alone" {
     defer vm.close();
     var buffer: [4096]u8 = undefined;
     var owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     const query = try testRead(Query, vm,
         \\return { { prefix = "l2Book", params = { { name = "coin", type = { kind = 4 } } }, values = { "BTC" } } }
     , .init(&owner), &message);
@@ -837,7 +837,7 @@ test "Action and Query: errors name the field path" {
         defer vm.close();
         var buffer: [8192]u8 = undefined;
         var owner: std.heap.FixedBufferAllocator = .init(&buffer);
-        var message: ErrorMessage = .{};
+        var message: Error = .{};
         if (case.query) {
             try testing.expectError(error.OperationFailed, testRead(Query, vm, case.code, .init(&owner), &message));
         } else {

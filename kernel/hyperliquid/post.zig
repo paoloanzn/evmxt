@@ -6,10 +6,10 @@
 const std = @import("std");
 const rpc = @import("../rpc/main.zig");
 
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Error = @import("../Error.zig");
 const Scratch = @import("../Scratch.zig");
 
-pub const Error = ErrorMessage.Error || Scratch.Error || rpc.WebSocket.Error;
+pub const Failure = Error.Failure || Scratch.Error || rpc.WebSocket.Error;
 
 pub const Kind = enum { action, info };
 
@@ -17,7 +17,7 @@ pub const Kind = enum { action, info };
 /// payload as JSON text. A post the server could not read, or answered with
 /// an error, fails with its reason, under `op_name`. One left without a
 /// reply fails with error.RequestFailed.
-pub fn send(ws: *rpc.WebSocket, s: Scratch, message: *ErrorMessage, comptime op_name: []const u8, id: u64, kind: Kind, payload: []const u8) Error![]const u8 {
+pub fn send(ws: *rpc.WebSocket, s: Scratch, message: *Error, comptime op_name: []const u8, id: u64, kind: Kind, payload: []const u8) Failure![]const u8 {
     const request = std.fmt.allocPrint(s.allocator(), "{{\"method\":\"post\",\"id\":{d},\"request\":{{\"type\":\"{t}\",\"payload\":{s}}}}}", .{
         id, kind, payload,
     }) catch return error.ScratchFull;

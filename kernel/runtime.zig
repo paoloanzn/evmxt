@@ -26,7 +26,7 @@ const codec = @import("lua/codec.zig");
 const datastruct = @import("datastruct/main.zig");
 const lua = @import("lua/main.zig");
 
-const ErrorMessage = @import("ErrorMessage.zig");
+const Error = @import("Error.zig");
 const Lua = lua.Lua;
 const Scratch = @import("Scratch.zig");
 const Static = @import("Static.zig");
@@ -41,11 +41,11 @@ const request_ring_size = 1024 * 1024;
 /// memory and reply), and the main thread frees it once the result is in Lua.
 const result_ring_size = 3 * 1024 * 1024;
 
-/// Print one error line to stderr.
+/// Print one error line to stderr: "error: <message>".
 pub fn printError(io: std.Io, comptime format: []const u8, args: anytype) void {
     var buffer: [256]u8 = undefined;
     var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
-    writer.interface.print(format ++ "\n", args) catch return;
+    writer.interface.print("error: " ++ format ++ "\n", args) catch return;
     writer.interface.flush() catch return;
 }
 
@@ -53,7 +53,7 @@ pub fn printError(io: std.Io, comptime format: []const u8, args: anytype) void {
 const max_pending = 64;
 
 /// What operations fail with: a message, or scratch memory running out.
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Failure = Error.Failure || Scratch.Error;
 
 /// The runtime for one Machine: a type that owns the operations' state and
 /// services, and declares
@@ -64,7 +64,7 @@ pub const Error = ErrorMessage.Error || Scratch.Error;
 ///   Operation) type`, each operation's input and result, which
 ///   kernel/lua/codec.zig reads from and pushes to Lua;
 /// - `fn execute(*Machine, comptime op: Operation, *const Request(op),
-///   Scratch, *ErrorMessage) Error!Result(op)`, which runs one;
+///   Scratch, *Error) Failure!Result(op)`, which runs one;
 /// - `Config`, its settings from config.lua, a struct whose fields all have
 ///   defaults (see `codec.readConfig`);
 /// - `fn init(*Machine, std.mem.Allocator, Static, std.Io, *const
@@ -89,7 +89,7 @@ pub fn Runtime(comptime Machine: type) type {
         const Requests = datastruct.Channel(Request);
 
         /// What each Op returned, from the op thread back to the main thread.
-        const Results = datastruct.Channel(Error!Result);
+        const Results = datastruct.Channel(Failure!Result);
 
         /// The static region, reserved in the program image (.bss). Pages
         /// that are never touched cost nothing.
@@ -110,13 +110,13 @@ pub fn Runtime(comptime Machine: type) type {
 
         /// Read the input of `op` from the Op table at `index`, leaving the
         /// stack as it was.
-        fn read(op: Operation, co: Lua, index: c_int, s: Scratch, message: *ErrorMessage) Error!Request {
+        fn read(op: Operation, co: Lua, index: c_int, s: Scratch, message: *Error) Failure!Request {
             return switch (op) {
                 inline else => |tag| @unionInit(Request, @tagName(tag), try codec.read(Machine.Request(tag), @tagName(tag), co, index, s, message)),
             };
         }
 
-        fn execute(machine: *Machine, request: *const Request, s: Scratch, message: *ErrorMessage) Error!Result {
+        fn execute(machine: *Machine, request: *const Request, s: Scratch, message: *Error) Failure!Result {
             return switch (request.*) {
                 inline else => |*input, tag| @unionInit(Result, @tagName(tag), try machine.execute(tag, input, s, message)),
             };
@@ -138,7 +138,7 @@ pub fn Runtime(comptime Machine: type) type {
         /// Run program.lua; false if loading it, an operation or main fails.
         pub fn run(io: std.Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, config: Machine.Config) bool {
             const vm = Lua.init(&gpa) orelse {
-                printError(io, "(c) error: Failed to create Lua state", .{});
+                printError(io, "failed to create Lua state", .{});
                 return false;
             };
             defer vm.close();
@@ -146,23 +146,23 @@ pub fn Runtime(comptime Machine: type) type {
 
             const co = vm.newThread();
             if (!co.loadFile(program_path)) {
-                printError(io, "(lua) error: Error loading {s}: {s}", .{ program_path, co.toString(-1) orelse "(null)" });
+                printError(io, "failed to load {s}: {s}", .{ program_path, co.toString(-1) orelse "(error object is not a string)" });
                 return false;
             }
             if (!co.pcall(0, 1)) {
-                printError(io, "(lua) error: Error running {s}: {s}", .{ program_path, co.toString(-1) orelse "(null)" });
+                printError(io, "failed to run {s}: {s}", .{ program_path, co.toString(-1) orelse "(error object is not a string)" });
                 return false;
             }
             // lua_stack = [{main}]
             if (!co.isTable(-1)) {
-                printError(io, "(c) error: {s} must return a table", .{program_path});
+                printError(io, "{s} must return a table", .{program_path});
                 return false;
             }
             _ = co.getField(-1, "main");
             co.remove(-2);
             // lua_stack = [main]
             if (!co.isFunction(-1)) {
-                printError(io, "(c) error: {s} must return a table containing " ++
+                printError(io, "{s} must return a table containing " ++
                     "'main = function() ... end'", .{program_path});
                 return false;
             }
@@ -184,7 +184,7 @@ pub fn Runtime(comptime Machine: type) type {
             defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(results));
 
             var op_thread = io.concurrent(Executor.loop, .{&executor}) catch {
-                printError(io, "(c) error: Failed to start the op thread", .{});
+                printError(io, "failed to start the op thread", .{});
                 return false;
             };
             defer executor.shutdown(&op_thread);
@@ -205,14 +205,14 @@ pub fn Runtime(comptime Machine: type) type {
                     },
                     .yield => {
                         if (nresults != 1) {
-                            printError(io, "(c) error: Unexpected number of yielded values: {d}", .{nresults});
+                            printError(io, "unexpected number of yielded values: {d}", .{nresults});
                             return false;
                         }
                         program.yielded() catch return false;
                         nargs = 1;
                     },
                     else => {
-                        printError(io, "(lua) error: {s}", .{co.toString(-1) orelse "(null)"});
+                        printError(io, "{s}", .{co.toString(-1) orelse "(error object is not a string)"});
                         return false;
                     },
                 }
@@ -223,7 +223,7 @@ pub fn Runtime(comptime Machine: type) type {
         const Executor = struct {
             io: std.Io,
             machine: *Machine,
-            message: ErrorMessage = .{},
+            message: Error = .{},
             /// The op thread frees each read Op once it has run.
             requests: Requests,
             /// The op thread runs each Op in a frame of this channel; the
@@ -272,13 +272,13 @@ pub fn Runtime(comptime Machine: type) type {
             /// Responses moved into Lua: promises 1 to `received`.
             received: lua.Integer = 0,
             /// Why an Op's input was refused.
-            message: ErrorMessage = .{},
+            message: Error = .{},
 
             const Stop = error{Stop};
 
-            /// Print why the program stops, as one "(c) error:" line.
+            /// Print why the program stops, as one error line.
             fn fail(p: *Program, comptime format: []const u8, args: anytype) Stop {
-                printError(p.executor.io, "(c) error: " ++ format, args);
+                printError(p.executor.io, format, args);
                 return error.Stop;
             }
 
@@ -303,7 +303,7 @@ pub fn Runtime(comptime Machine: type) type {
                     // lua_stack = [promise, n]
                     const n = if (co.isInteger(-1)) co.toInteger(-1).? else return p.fail("promise value must be an integer", .{});
                     co.pop(1);
-                    if (n < 1 or n > p.sent) return p.fail("Unknown promise", .{});
+                    if (n < 1 or n > p.sent) return p.fail("unknown promise", .{});
                     return p.take(n);
                 }
                 co.pop(1);
@@ -318,7 +318,7 @@ pub fn Runtime(comptime Machine: type) type {
                 _ = co.getField(index, "index");
                 defer co.pop(1);
                 const value = if (co.isInteger(-1)) co.toInteger(-1).? else return p.fail("Op.index must be an integer", .{});
-                return std.enums.fromInt(Operation, value) orelse p.fail("Unknown operation index", .{});
+                return std.enums.fromInt(Operation, value) orelse p.fail("unknown operation index", .{});
             }
 
             /// Read the Op table on top of the stack and queue it, leaving
@@ -340,7 +340,8 @@ pub fn Runtime(comptime Machine: type) type {
                     error.ScratchFull => p.fail("{t} needs more than {d} KiB of scratch memory", .{ op, e.requests.ring.frame_size >> 10 }),
                 };
                 defer wipe(&request);
-                e.requests.send(e.io, &frame, request) catch return p.fail("The op thread stopped", .{});
+                // Only shutdown closes the channel, and room was made above.
+                e.requests.send(e.io, &frame, request) catch |err| Error.panic("sending a request failed while the program runs: {t}", .{err});
                 p.sent += 1;
             }
 
@@ -350,7 +351,7 @@ pub fn Runtime(comptime Machine: type) type {
                 const co = p.co;
                 while (p.received < n) _ = try p.collect(true);
                 co.pushRef(p.responses);
-                if (co.rawGetIndex(-1, n) == .nil) return p.fail("Promise already resolved", .{});
+                if (co.rawGetIndex(-1, n) == .nil) return p.fail("promise already resolved", .{});
                 // lua_stack = [yielded, responses, response]
                 co.pushNil();
                 co.rawSetIndex(-3, n);
@@ -364,10 +365,11 @@ pub fn Runtime(comptime Machine: type) type {
             fn collect(p: *Program, wait: bool) Stop!bool {
                 const co = p.co;
                 const e = p.executor;
+                // Only shutdown closes the channel.
                 const next: ?Results.Item = if (wait)
-                    e.results.receive(e.io) catch return p.fail("The op thread stopped", .{})
+                    e.results.receive(e.io) catch |err| Error.panic("receiving a result failed while the program runs: {t}", .{err})
                 else
-                    e.results.tryReceive(e.io) catch return p.fail("The op thread stopped", .{});
+                    e.results.tryReceive(e.io) catch |err| Error.panic("receiving a result failed while the program runs: {t}", .{err});
                 var done = next orelse return false;
                 var result = done.value catch return p.fail("{s}", .{e.message.text});
                 p.received += 1;
@@ -473,7 +475,7 @@ pub fn Set(comptime machines: anytype) type {
             return Member(op).Result(memberOperation(op));
         }
 
-        pub fn execute(set: *SetMachine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *ErrorMessage) Error!Result(op) {
+        pub fn execute(set: *SetMachine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *Error) Failure!Result(op) {
             return @field(set.machines, Member(op).name).execute(memberOperation(op), request, s, message);
         }
 
@@ -495,7 +497,7 @@ pub fn Set(comptime machines: anytype) type {
 }
 
 fn staticFull(io: std.Io) bool {
-    printError(io, "(c) error: static memory is too small", .{});
+    printError(io, "static memory is too small", .{});
     return false;
 }
 
@@ -553,7 +555,7 @@ const Echo = struct {
     pub fn init(_: *Echo, _: std.mem.Allocator, _: Static, _: std.Io, _: *const std.process.Environ.Map, _: Config) Static.Error!void {}
     pub fn deinit(_: *Echo) void {}
 
-    pub fn execute(_: *Echo, comptime op: Operation, request: *const Request(op), s: Scratch, _: *ErrorMessage) Error!Result(op) {
+    pub fn execute(_: *Echo, comptime op: Operation, request: *const Request(op), s: Scratch, _: *Error) Failure!Result(op) {
         switch (op) {
             .echo => {
                 const copy = try s.alloc(u8, request.text.len);
@@ -576,7 +578,7 @@ test "Runtime: an operation from Lua input to Lua result" {
 
     var buffer: [256]u8 = undefined;
     var scratch_owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     var echo: Echo = .{};
     const request = try R.read(.echo, vm, -1, .init(&scratch_owner), &message);
     var result = try R.execute(&echo, &request, .init(&scratch_owner), &message);
@@ -609,7 +611,7 @@ const Counter = struct {
 
     pub fn deinit(_: *Counter) void {}
 
-    pub fn execute(c: *Counter, comptime _: Operation, _: *const void, _: Scratch, _: *ErrorMessage) Error!i64 {
+    pub fn execute(c: *Counter, comptime _: Operation, _: *const void, _: Scratch, _: *Error) Failure!i64 {
         c.count += 1;
         return c.count;
     }
@@ -631,7 +633,7 @@ test "Set: each operation runs on its own machine, under its machine's name" {
 
     var buffer: [256]u8 = undefined;
     var scratch_owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     try std.testing.expectEqual(41, try both.execute(.@"counter.next", &{}, .init(&scratch_owner), &message));
     try std.testing.expect(try both.execute(.@"echo.ping", &{}, .init(&scratch_owner), &message));
     try std.testing.expectEqual(42, try both.execute(.@"counter.next", &{}, .init(&scratch_owner), &message));

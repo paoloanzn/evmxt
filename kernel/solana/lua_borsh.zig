@@ -17,12 +17,12 @@ const hex = @import("../hex.zig");
 const lua = @import("../lua/main.zig");
 const tx = @import("tx.zig");
 
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Error = @import("../Error.zig");
 const Integer = lua.Integer;
 const Lua = lua.Lua;
 const Scratch = @import("../Scratch.zig");
 
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Failure = Error.Failure || Scratch.Error;
 
 /// Type tags shared with lua-lib/solana/compiler.lua.
 const Kind = enum(Integer) {
@@ -49,7 +49,7 @@ pub const max_depth = 64;
 pub const Instructions = struct {
     list: []const tx.Instruction,
 
-    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *ErrorMessage) Error!Instructions {
+    pub fn fromLua(co: Lua, _: c_int, data: c_int, s: Scratch, message: *Error) Failure!Instructions {
         var r: Reader = .{ .vm = co, .scratch = s, .message = message, .out = undefined };
         return .{ .list = try r.instructions(co.absIndex(data)) };
     }
@@ -57,7 +57,7 @@ pub const Instructions = struct {
 
 /// Encode the Call at `call_index` as instruction data in scratch, leaving
 /// the Lua stack as it was.
-pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *ErrorMessage) Error![]const u8 {
+pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *Error) Failure![]const u8 {
     var r: Reader = .{ .vm = vm, .scratch = s, .message = message, .out = undefined };
     return r.call(vm.absIndex(call_index));
 }
@@ -65,7 +65,7 @@ pub fn encodeCall(vm: Lua, call_index: c_int, s: Scratch, message: *ErrorMessage
 const Reader = struct {
     vm: Lua,
     scratch: Scratch,
-    message: *ErrorMessage,
+    message: *Error,
     out: *std.Io.Writer,
     /// Where the value being read sits, such as "instruction #1: argument
     /// #2.vec[3]".
@@ -73,18 +73,18 @@ const Reader = struct {
     path_len: usize = 0,
 
     /// Fail with the message prefixed by the current path, if any.
-    fn fail(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error {
+    fn fail(r: *Reader, comptime format: []const u8, args: anytype) Error.Failure {
         if (r.path_len == 0) return r.message.fail(format, args);
         return r.message.fail("{s}: " ++ format, .{r.path[0..r.path_len]} ++ args);
     }
 
-    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) ErrorMessage.Error!void {
+    fn pushPath(r: *Reader, comptime format: []const u8, args: anytype) Error.Failure!void {
         const added = std.fmt.bufPrint(r.path[r.path_len..], format, args) catch
             return r.fail("argument path is too long", .{});
         r.path_len += added.len;
     }
 
-    fn instructions(r: *Reader, list: c_int) Error![]const tx.Instruction {
+    fn instructions(r: *Reader, list: c_int) Failure![]const tx.Instruction {
         const vm = r.vm;
         const top = vm.getTop();
         defer vm.setTop(top);
@@ -109,7 +109,7 @@ const Reader = struct {
         return out;
     }
 
-    fn target(r: *Reader, at: c_int, instruction: *tx.Instruction) Error!void {
+    fn target(r: *Reader, at: c_int, instruction: *tx.Instruction) Failure!void {
         const vm = r.vm;
         if (!vm.isTable(at)) return r.fail("expected a target table", .{});
         _ = vm.rawGetField(at, "program");
@@ -139,7 +139,7 @@ const Reader = struct {
         instruction.accounts = metas;
     }
 
-    fn flag(r: *Reader, account: c_int, comptime name: [:0]const u8, i: usize) Error!bool {
+    fn flag(r: *Reader, account: c_int, comptime name: [:0]const u8, i: usize) Failure!bool {
         const vm = r.vm;
         defer vm.pop(1);
         return switch (vm.rawGetField(account, name)) {
@@ -150,7 +150,7 @@ const Reader = struct {
     }
 
     /// The prefix and Borsh arguments of the Call at `call_index`.
-    fn call(r: *Reader, call_index: c_int) Error![]const u8 {
+    fn call(r: *Reader, call_index: c_int) Failure![]const u8 {
         const vm = r.vm;
         const top = vm.getTop();
         defer vm.setTop(top);
@@ -185,7 +185,7 @@ const Reader = struct {
 
     /// Write the value at `value_index` as the type its descriptor names.
     /// The stack and the path are restored on return, whether it fails or not.
-    fn value(r: *Reader, descriptor_index: c_int, value_index: c_int, depth: usize) Error!void {
+    fn value(r: *Reader, descriptor_index: c_int, value_index: c_int, depth: usize) Failure!void {
         const vm = r.vm;
         const descriptor = vm.absIndex(descriptor_index);
         const at = vm.absIndex(value_index);
@@ -228,7 +228,7 @@ const Reader = struct {
         }
     }
 
-    fn integer(r: *Reader, descriptor: c_int, at: c_int, kind: Kind) Error!void {
+    fn integer(r: *Reader, descriptor: c_int, at: c_int, kind: Kind) Failure!void {
         const vm = r.vm;
         const bits = r.integerField(descriptor, "bits") orelse 0;
         if (bits < 8 or bits > 128 or @rem(bits, 8) != 0) return r.fail("invalid integer descriptor width", .{});
@@ -262,7 +262,7 @@ const Reader = struct {
 
     /// vec and [T;N] share one element descriptor; a struct has one per
     /// component.
-    fn container(r: *Reader, descriptor: c_int, at: c_int, kind: Kind, depth: usize) Error!void {
+    fn container(r: *Reader, descriptor: c_int, at: c_int, kind: Kind, depth: usize) Failure!void {
         const vm = r.vm;
         const is_struct = kind == .@"struct";
         _ = vm.rawGetField(descriptor, if (is_struct) "components" else "element");
@@ -310,7 +310,7 @@ const Reader = struct {
     }
 
     /// Turn a Borsh write's failure into the operation's.
-    fn write(r: *Reader, result: anytype) Error!void {
+    fn write(r: *Reader, result: anytype) Failure!void {
         result catch |err| {
             if (err == error.WriteFailed) return error.ScratchFull;
             return r.fail("too long for a u32 length", .{});
@@ -319,7 +319,7 @@ const Reader = struct {
 
     /// The length of a table whose keys are exactly 1..n. Checking every key
     /// catches holes past the border Lua's raw length happens to pick.
-    fn denseCount(r: *Reader, index: c_int) Error!usize {
+    fn denseCount(r: *Reader, index: c_int) Failure!usize {
         const vm = r.vm;
         const table = vm.absIndex(index);
         if (!vm.isTable(table)) return r.fail("expected a dense positional table", .{});
@@ -351,7 +351,7 @@ const Reader = struct {
 const testing = std.testing;
 
 /// Run `code`, which returns a Call, and encode it.
-fn testEncode(code: [:0]const u8, message: *ErrorMessage) ![]u8 {
+fn testEncode(code: [:0]const u8, message: *Error) ![]u8 {
     const gpa = testing.allocator;
     const vm = Lua.init(&gpa) orelse return error.OutOfMemory;
     defer vm.close();
@@ -367,7 +367,7 @@ fn testEncode(code: [:0]const u8, message: *ErrorMessage) ![]u8 {
 }
 
 test "encodeCall: a System Program transfer" {
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     const data = try testEncode(
         \\return { prefix = "\2\0\0\0", values = { 5000 }, params = { { kind = 1, bits = 64 } } }
     , &message);
@@ -376,7 +376,7 @@ test "encodeCall: a System Program transfer" {
 }
 
 test "encodeCall: every kind" {
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     const data = try testEncode(
         \\local u8 = { kind = 1, bits = 8 }
         \\return { prefix = "\xaa", values = {
@@ -441,7 +441,7 @@ test "encodeCall: errors name the argument path" {
         },
     };
     for (cases) |case| {
-        var message: ErrorMessage = .{};
+        var message: Error = .{};
         try testing.expectError(error.OperationFailed, testEncode(case.code, &message));
         try testing.expectEqualStrings(case.message, message.text);
     }
@@ -465,7 +465,7 @@ test "Instructions: pairs of a Call and its target" {
 
     var buffer: [4096]u8 = undefined;
     var scratch_owner: std.heap.FixedBufferAllocator = .init(&buffer);
-    var message: ErrorMessage = .{};
+    var message: Error = .{};
     const input = try Instructions.fromLua(vm, -2, -1, .init(&scratch_owner), &message);
     try testing.expectEqual(2, vm.getTop());
     try testing.expectEqual(2, input.list.len);

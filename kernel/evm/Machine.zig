@@ -16,7 +16,7 @@ const lua_abi = @import("lua_abi.zig");
 const rpc = @import("../rpc/main.zig");
 const tx = @import("tx.zig");
 
-const ErrorMessage = @import("../ErrorMessage.zig");
+const Error = @import("../Error.zig");
 const Key = datastruct.Key;
 const Scratch = @import("../Scratch.zig");
 const Static = @import("../Static.zig");
@@ -30,7 +30,7 @@ state: datastruct.Store(.{keys}),
 
 pub const name = "evm";
 
-pub const Error = ErrorMessage.Error || Scratch.Error;
+pub const Failure = Error.Failure || Scratch.Error;
 
 /// What operations leave for later ones.
 pub const keys = struct {
@@ -110,7 +110,7 @@ pub fn Result(comptime op: Operation) type {
 }
 
 /// Run the operation. On failure, `message` says why.
-pub fn execute(m: *Machine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *ErrorMessage) Error!Result(op) {
+pub fn execute(m: *Machine, comptime op: Operation, request: *const Request(op), s: Scratch, message: *Error) Failure!Result(op) {
     switch (op) {
         .call => return m.call(s, message, request),
         .wallet_create => return m.walletCreate(message),
@@ -164,7 +164,7 @@ pub const NewWallet = struct {
 /// Sign an EIP-1559 transaction for the encoded call with the active wallet
 /// and settings, broadcast it, and return its hash. The nonce moves to the
 /// next value once the node accepts the transaction.
-fn call(m: *Machine, s: Scratch, message: *ErrorMessage, contract: *const lua_abi.Call) Error![]const u8 {
+fn call(m: *Machine, s: Scratch, message: *Error, contract: *const lua_abi.Call) Failure![]const u8 {
     if (!m.node.configured()) return message.fail("evm.call requires an RPC URL", .{});
     const wallet = m.state.ptr(keys.wallet) orelse return message.fail("evm.call requires an active wallet", .{});
     const chain_id = m.state.get(keys.chain_id) orelse return message.fail("evm.call requires chain ID", .{});
@@ -199,8 +199,8 @@ fn call(m: *Machine, s: Scratch, message: *ErrorMessage, contract: *const lua_ab
 
 /// Return a new random wallet. A 64-byte public key, without the 0x04
 /// marker. The wallet does not become the active one.
-fn walletCreate(m: *Machine, message: *ErrorMessage) Error!NewWallet {
-    var key = m.secp.generateKey(m.io) catch return message.fail("Failed to create wallet", .{});
+fn walletCreate(m: *Machine, message: *Error) Failure!NewWallet {
+    var key = m.secp.generateKey(m.io) catch return message.fail("failed to create wallet", .{});
     defer key.wipe();
     const public_key = m.secp.publicKey(&key).?;
     return .{
@@ -211,15 +211,15 @@ fn walletCreate(m: *Machine, message: *ErrorMessage) Error!NewWallet {
 }
 
 /// Ask the node for its chain ID, keep it for signing, and return it.
-fn getChainId(m: *Machine, s: Scratch, message: *ErrorMessage) Error!i64 {
+fn getChainId(m: *Machine, s: Scratch, message: *Error) Failure!i64 {
     if (!m.node.configured()) return message.fail("evm.get_chain_id requires an RPC URL", .{});
 
-    const response = try m.query(s, message, "eth_chainId", .{}, "Failed to query eth_chainId");
+    const response = try m.query(s, message, "eth_chainId", .{}, "failed to query eth_chainId");
     var bytes: [8]u8 = undefined;
     const value = hex.decode(response, &bytes) orelse &.{};
-    if (value.len == 0) return message.fail("Failed to decode eth_chainId", .{});
+    if (value.len == 0) return message.fail("failed to decode eth_chainId", .{});
     const chain_id = hex.readBig(u64, value);
-    const result = std.math.cast(i64, chain_id) orelse return message.fail("Chain ID exceeds the Lua integer range", .{});
+    const result = std.math.cast(i64, chain_id) orelse return message.fail("chain ID exceeds the Lua integer range", .{});
 
     m.state.put(keys.chain_id, chain_id);
     return result;
@@ -227,7 +227,7 @@ fn getChainId(m: *Machine, s: Scratch, message: *ErrorMessage) Error!i64 {
 
 /// Make the private key the active wallet and return true. An unusable key
 /// leaves the previous wallet active.
-fn setWallet(m: *Machine, message: *ErrorMessage, input: *const KeyInput) Error!bool {
+fn setWallet(m: *Machine, message: *Error, input: *const KeyInput) Failure!bool {
     const public_key = m.secp.publicKey(&input.key) orelse return message.fail(invalid_key, .{});
     m.state.put(keys.wallet, .{ .key = input.key, .address = eth.address(&public_key) });
     return true;
@@ -235,15 +235,15 @@ fn setWallet(m: *Machine, message: *ErrorMessage, input: *const KeyInput) Error!
 
 /// Fetch the active wallet's pending nonce, keep it, and return it; return
 /// -1 without asking the node when no wallet is active.
-fn getNonce(m: *Machine, s: Scratch, message: *ErrorMessage) Error!i64 {
+fn getNonce(m: *Machine, s: Scratch, message: *Error) Failure!i64 {
     const wallet = m.state.ptr(keys.wallet) orelse return -1;
     if (!m.node.configured()) return message.fail("evm.get_nonce requires an RPC URL", .{});
 
     const address = hex.encode(20, &wallet.address);
-    const response = try m.query(s, message, "eth_getTransactionCount", .{ @as([]const u8, &address), "pending" }, "Failed to query eth_getTransactionCount");
+    const response = try m.query(s, message, "eth_getTransactionCount", .{ @as([]const u8, &address), "pending" }, "failed to query eth_getTransactionCount");
     const nonce = hex.parseQuantity(u64, response) orelse
-        return message.fail("Invalid nonce returned by eth_getTransactionCount", .{});
-    const result = std.math.cast(i64, nonce) orelse return message.fail("Nonce exceeds the Lua integer range", .{});
+        return message.fail("invalid nonce returned by eth_getTransactionCount", .{});
+    const result = std.math.cast(i64, nonce) orelse return message.fail("nonce exceeds the Lua integer range", .{});
 
     m.state.put(keys.nonce, nonce);
     return result;
@@ -260,7 +260,7 @@ fn setGas(m: *Machine, input: *const GasInput) bool {
 }
 
 /// Return the active wallet's balance at "latest" as the node's 0x quantity.
-fn getBalance(m: *Machine, s: Scratch, message: *ErrorMessage) Error![]const u8 {
+fn getBalance(m: *Machine, s: Scratch, message: *Error) Failure![]const u8 {
     const wallet = m.state.ptr(keys.wallet) orelse return message.fail("evm.get_balance requires an active wallet", .{});
     if (!m.node.configured()) return message.fail("evm.get_balance requires an RPC URL", .{});
 
@@ -274,7 +274,7 @@ fn getBalance(m: *Machine, s: Scratch, message: *ErrorMessage) Error![]const u8 
 /// Run the encoded call against the latest state without sending a
 /// transaction and return the raw result data. The active wallet, if any,
 /// is the sender; the node picks the gas limit.
-fn ethCall(m: *Machine, s: Scratch, message: *ErrorMessage, contract: *const lua_abi.Call) Error![]const u8 {
+fn ethCall(m: *Machine, s: Scratch, message: *Error, contract: *const lua_abi.Call) Failure![]const u8 {
     if (!m.node.configured()) return message.fail("evm.eth_call requires an RPC URL", .{});
 
     const CallObject = struct { to: []const u8, data: []const u8, from: ?[]const u8 = null };
@@ -292,7 +292,7 @@ fn ethCall(m: *Machine, s: Scratch, message: *ErrorMessage, contract: *const lua
 }
 
 /// One RPC request; a failed request becomes `failure`.
-fn query(m: *Machine, s: Scratch, message: *ErrorMessage, method: []const u8, params: anytype, comptime failure: []const u8) Error![]const u8 {
+fn query(m: *Machine, s: Scratch, message: *Error, method: []const u8, params: anytype, comptime failure: []const u8) Failure![]const u8 {
     return m.node.call(s, []const u8, method, params) catch |err| switch (err) {
         error.ScratchFull => error.ScratchFull,
         error.RequestFailed => message.fail(failure, .{}),
