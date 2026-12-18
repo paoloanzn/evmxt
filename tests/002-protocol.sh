@@ -47,7 +47,7 @@ expect_process 'T2.2: yielding a value that is not a table stops the program' 1 
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 before
 STDOUT
-(c) error: yielded value must be table
+error: yielded value must be table
 STDERR
 
 cat > program.lua <<'LUA'
@@ -62,7 +62,7 @@ LUA
 expect_process 'T2.3: yielding two values stops the program' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Unexpected number of yielded values: 2
+error: unexpected number of yielded values: 2
 STDERR
 
 cat > program.lua <<'LUA'
@@ -71,7 +71,7 @@ LUA
 expect_process 'T2.4: yielding no value stops the program' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Unexpected number of yielded values: 0
+error: unexpected number of yielded values: 0
 STDERR
 
 cat > program.lua <<'LUA'
@@ -80,7 +80,7 @@ LUA
 expect_process 'T2.5: an Op index given as a string is rejected' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Op.index must be an integer
+error: Op.index must be an integer
 STDERR
 
 cat > program.lua <<'LUA'
@@ -89,7 +89,7 @@ LUA
 expect_process 'T2.6: a fractional Op index is rejected' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Op.index must be an integer
+error: Op.index must be an integer
 STDERR
 
 cat > program.lua <<'LUA'
@@ -98,7 +98,7 @@ LUA
 expect_process 'T2.7: the index after the last operation is unknown' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Unknown operation index
+error: unknown operation index
 STDERR
 
 cat > program.lua <<'LUA'
@@ -107,7 +107,7 @@ LUA
 expect_process 'T2.8: a negative index is unknown' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Unknown operation index
+error: unknown operation index
 STDERR
 
 cat > program.lua <<'LUA'
@@ -123,7 +123,7 @@ expect_process 'T2.9: a Lua error after a successful operation exits 1' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 nonce	-1
 STDOUT
-(lua) error: failed after an operation
+error: failed after an operation
 STDERR
 
 # async_send_op yields { async = <Op> } and receives a promise at once;
@@ -148,7 +148,7 @@ expect_process 'T2.10: a failed async Op stops the program at the next resolve' 
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 sent
 STDOUT
-(c) error: invalid private_key or failed address derivation
+error: invalid private_key or failed address derivation
 STDERR
 
 cat > program.lua <<'LUA'
@@ -228,7 +228,7 @@ expect_process 'T2.14: a queued Op that fails after main returns exits 1' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 main returned
 STDOUT
-(c) error: invalid private_key or failed address derivation
+error: invalid private_key or failed address derivation
 STDERR
 
 cat > program.lua <<'LUA'
@@ -247,7 +247,7 @@ expect_process 'T2.15: a promise resolves once' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 -1
 STDOUT
-(c) error: Promise already resolved
+error: promise already resolved
 STDERR
 
 cat > program.lua <<'LUA'
@@ -256,7 +256,7 @@ LUA
 expect_process 'T2.16: a promise the kernel never returned is unknown' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Unknown promise
+error: unknown promise
 STDERR
 
 cat > program.lua <<'LUA'
@@ -265,7 +265,7 @@ LUA
 expect_process 'T2.17: a promise given as a string is rejected' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: promise value must be an integer
+error: promise value must be an integer
 STDERR
 
 cat > program.lua <<'LUA'
@@ -275,7 +275,7 @@ LUA
 expect_process 'T2.18: sending a value that is not a table async stops the program' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: async value must be table
+error: async value must be table
 STDERR
 
 cat > program.lua <<'LUA'
@@ -284,7 +284,7 @@ LUA
 expect_process 'T2.19: an async Op with an unknown index is rejected when sent' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: Unknown operation index
+error: unknown operation index
 STDERR
 
 cat > program.lua <<'LUA'
@@ -300,5 +300,5 @@ LUA
 expect_process 'T2.20: an async Op with bad data stops the program when sent' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: invalid private_key or failed address derivation
+error: invalid private_key or failed address derivation
 STDERR

@@ -158,7 +158,7 @@ pub const NewWallet = struct {
 
 /// Return a new random wallet. It does not become the active one.
 fn walletCreate(m: *Machine, message: *Error) Failure!NewWallet {
-    var key = m.secp.generateKey(m.io) catch return message.fail("Failed to create wallet", .{});
+    var key = m.secp.generateKey(m.io) catch return message.fail("failed to create wallet", .{});
     defer key.wipe();
     const public_key = m.secp.publicKey(&key).?;
     return .{

@@ -152,14 +152,14 @@ fn getBalance(m: *Machine, s: Scratch, message: *Error) Failure!i64 {
     const address = try base58.encodeAlloc(s, &wallet.public_key.toBytes());
     const Balance = struct { value: u64 };
     const balance = try m.query(s, message, Balance, "getBalance", .{address}, "getBalance RPC request failed");
-    return std.math.cast(i64, balance.value) orelse return message.fail("Balance exceeds the Lua integer range", .{});
+    return std.math.cast(i64, balance.value) orelse return message.fail("balance exceeds the Lua integer range", .{});
 }
 
 /// Return the slot the node has reached.
 fn getSlot(m: *Machine, s: Scratch, message: *Error) Failure!i64 {
     if (!m.node.configured()) return message.fail("solana.get_slot requires an RPC URL", .{});
     const slot = try m.query(s, message, u64, "getSlot", .{}, "getSlot RPC request failed");
-    return std.math.cast(i64, slot) orelse return message.fail("Slot exceeds the Lua integer range", .{});
+    return std.math.cast(i64, slot) orelse return message.fail("slot exceeds the Lua integer range", .{});
 }
 
 /// Ask the node for a recent blockhash, which a transaction names to be

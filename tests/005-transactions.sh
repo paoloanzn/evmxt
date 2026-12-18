@@ -193,7 +193,7 @@ RPC
 expect_process 'T5.2: call without a wallet is refused before sending' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: evm.call requires an active wallet
+error: evm.call requires an active wallet
 STDERR
 
 write_evm_program 'chain'
@@ -203,7 +203,7 @@ RPC
 expect_process 'T5.3: call without a chain ID is refused before sending' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: evm.call requires chain ID
+error: evm.call requires chain ID
 STDERR
 
 write_evm_program 'nonce'
@@ -213,7 +213,7 @@ RPC
 expect_process 'T5.4: call without a nonce is refused before sending' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: evm.call requires a nonce
+error: evm.call requires a nonce
 STDERR
 
 write_evm_program 'gas'
@@ -224,7 +224,7 @@ RPC
 expect_process 'T5.5: call without gas settings is refused before sending' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: evm.call requires gas settings
+error: evm.call requires gas settings
 STDERR
 
 write_evm_program ''
@@ -236,7 +236,7 @@ RPC
 expect_process 'T5.6: a transaction the node rejects stops the program' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: eth_sendRawTransaction RPC request failed
+error: eth_sendRawTransaction RPC request failed
 STDERR
 
 cat > rpc.jsonl <<RPC
@@ -247,7 +247,7 @@ RPC
 expect_process 'T5.7: a reply that is not a 32-byte hash is rejected' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: eth_sendRawTransaction returned an invalid transaction hash
+error: eth_sendRawTransaction returned an invalid transaction hash
 STDERR
 
 cat > program.lua <<'LUA'
@@ -256,7 +256,7 @@ LUA
 expect_process 'T5.8: set_gas requires a Gas object' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: evm.set_gas requires a runtime context and a Gas object
+error: evm.set_gas requires a runtime context and a Gas object
 STDERR
 
 cat > program.lua <<'LUA'
@@ -270,7 +270,7 @@ LUA
 expect_process 'T5.9: set_gas rejects fees that are not 32 raw bytes' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: invalid Gas object storage
+error: invalid Gas object storage
 STDERR
 
 write_solana_program ''
@@ -291,7 +291,7 @@ write_solana_program skip
 expect_process 'T5.11: solana.call without a wallet is refused before any request' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: solana.call requires an active wallet
+error: solana.call requires an active wallet
 STDERR
 
 write_solana_program ''
@@ -301,7 +301,7 @@ RPC
 expect_process 'T5.12: a failed blockhash request stops solana.call before sending' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: getLatestBlockhash RPC request failed
+error: getLatestBlockhash RPC request failed
 STDERR
 
 cat > rpc.jsonl <<'RPC'
@@ -311,7 +311,7 @@ RPC
 expect_process 'T5.13: a transaction the node rejects stops the program' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: sendTransaction RPC request failed
+error: sendTransaction RPC request failed
 STDERR
 
 cat > rpc.jsonl <<'RPC'
@@ -321,7 +321,7 @@ RPC
 expect_process 'T5.14: a reply that is not a 64-byte base58 signature is rejected' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: sendTransaction returned an invalid signature
+error: sendTransaction returned an invalid signature
 STDERR
 
 cat > program.lua <<LUA
@@ -344,7 +344,7 @@ RPC
 expect_process 'T5.15: an account other than the active wallet cannot sign' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: solana.call: only the active wallet can sign
+error: solana.call: only the active wallet can sign
 STDERR
 
 # Targets the kernel cannot read stop the program when the Op is sent. Each
@@ -364,7 +364,7 @@ LUA
     expect_process "T5.16: an unreadable target is rejected before any request ($name)" 1 \
         ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<STDOUT 3<<STDERR
 STDOUT
-(c) error: $message
+error: $message
 STDERR
 done 5<<'TARGETS'
 program|{ program = "0xdead" }|instruction #1: target.program must be a base58 public key
@@ -379,7 +379,7 @@ LUA
 expect_process 'T5.17: solana.call needs at least one call' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: solana.call requires at least one { call, target } pair
+error: solana.call requires at least one { call, target } pair
 STDERR
 
 cat > program.lua <<'LUA'
@@ -388,7 +388,7 @@ LUA
 expect_process 'T5.18: solana.call requires a list of { call, target } pairs' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: solana.call requires a list of { call, target } pairs
+error: solana.call requires a list of { call, target } pairs
 STDERR
 
 write_hl_program '' 'print(show(send("hyperliquid.call", { buy, nil, nonce = 1700000000000 })))'
@@ -481,7 +481,7 @@ RPC
 expect_process 'T5.25: an action the server refuses stops the program with its reason' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<STDOUT 3<<STDERR
 STDOUT
-(c) error: hyperliquid.call: User or API Wallet $HL_ADDRESS does not exist.
+error: hyperliquid.call: User or API Wallet $HL_ADDRESS does not exist.
 STDERR
 
 cat > rpc.jsonl <<'RPC'
@@ -490,7 +490,7 @@ RPC
 expect_process 'T5.26: a request the server cannot read stops the program with its reason' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: hyperliquid.call: Error parsing JSON into valid websocket request
+error: hyperliquid.call: Error parsing JSON into valid websocket request
 STDERR
 
 cat > rpc.jsonl <<'RPC'
@@ -499,21 +499,21 @@ RPC
 expect_process 'T5.27: a post left without a reply names its nonce, to resend safely' 1 \
     ruby "$MOCK_RPC" rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: hyperliquid.call: no reply to nonce 1700000000000; resend with this nonce so that it is taken at most once
+error: hyperliquid.call: no reply to nonce 1700000000000; resend with this nonce so that it is taken at most once
 STDERR
 
 write_hl_program skip 'send("hyperliquid.call", { buy })'
 expect_process 'T5.28: hyperliquid.call without a wallet is refused before sending' 1 \
     ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: hyperliquid.call requires an active wallet
+error: hyperliquid.call requires an active wallet
 STDERR
 
 write_hl_program '' 'send("hyperliquid.call", { buy })'
 expect_process 'T5.29: hyperliquid.call without a WebSocket URL is refused' 1 \
     "$APP" <<'STDOUT' 3<<'STDERR'
 STDOUT
-(c) error: hyperliquid.call requires a WebSocket URL
+error: hyperliquid.call requires a WebSocket URL
 STDERR
 
 # Requests the kernel cannot read stop the program when the Op is sent. Each
@@ -523,7 +523,7 @@ while IFS='|' read -r name data message <&5; do
     expect_process "T5.30: an unreadable request is rejected before sending ($name)" 1 \
         ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<STDOUT 3<<STDERR
 STDOUT
-(c) error: $message
+error: $message
 STDERR
 done 5<<'REQUESTS'
 vault|{ buy, { vault = "0x12" } }|target.vault must be a 0x address

@@ -41,11 +41,11 @@ const request_ring_size = 1024 * 1024;
 /// memory and reply), and the main thread frees it once the result is in Lua.
 const result_ring_size = 3 * 1024 * 1024;
 
-/// Print one error line to stderr.
+/// Print one error line to stderr: "error: <message>".
 pub fn printError(io: std.Io, comptime format: []const u8, args: anytype) void {
     var buffer: [256]u8 = undefined;
     var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
-    writer.interface.print(format ++ "\n", args) catch return;
+    writer.interface.print("error: " ++ format ++ "\n", args) catch return;
     writer.interface.flush() catch return;
 }
 
@@ -138,7 +138,7 @@ pub fn Runtime(comptime Machine: type) type {
         /// Run program.lua; false if loading it, an operation or main fails.
         pub fn run(io: std.Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, config: Machine.Config) bool {
             const vm = Lua.init(&gpa) orelse {
-                printError(io, "(c) error: Failed to create Lua state", .{});
+                printError(io, "failed to create Lua state", .{});
                 return false;
             };
             defer vm.close();
@@ -146,23 +146,23 @@ pub fn Runtime(comptime Machine: type) type {
 
             const co = vm.newThread();
             if (!co.loadFile(program_path)) {
-                printError(io, "(lua) error: Error loading {s}: {s}", .{ program_path, co.toString(-1) orelse "(null)" });
+                printError(io, "failed to load {s}: {s}", .{ program_path, co.toString(-1) orelse "(error object is not a string)" });
                 return false;
             }
             if (!co.pcall(0, 1)) {
-                printError(io, "(lua) error: Error running {s}: {s}", .{ program_path, co.toString(-1) orelse "(null)" });
+                printError(io, "failed to run {s}: {s}", .{ program_path, co.toString(-1) orelse "(error object is not a string)" });
                 return false;
             }
             // lua_stack = [{main}]
             if (!co.isTable(-1)) {
-                printError(io, "(c) error: {s} must return a table", .{program_path});
+                printError(io, "{s} must return a table", .{program_path});
                 return false;
             }
             _ = co.getField(-1, "main");
             co.remove(-2);
             // lua_stack = [main]
             if (!co.isFunction(-1)) {
-                printError(io, "(c) error: {s} must return a table containing " ++
+                printError(io, "{s} must return a table containing " ++
                     "'main = function() ... end'", .{program_path});
                 return false;
             }
@@ -184,7 +184,7 @@ pub fn Runtime(comptime Machine: type) type {
             defer std.crypto.secureZero(u8, std.mem.sliceAsBytes(results));
 
             var op_thread = io.concurrent(Executor.loop, .{&executor}) catch {
-                printError(io, "(c) error: Failed to start the op thread", .{});
+                printError(io, "failed to start the op thread", .{});
                 return false;
             };
             defer executor.shutdown(&op_thread);
@@ -205,14 +205,14 @@ pub fn Runtime(comptime Machine: type) type {
                     },
                     .yield => {
                         if (nresults != 1) {
-                            printError(io, "(c) error: Unexpected number of yielded values: {d}", .{nresults});
+                            printError(io, "unexpected number of yielded values: {d}", .{nresults});
                             return false;
                         }
                         program.yielded() catch return false;
                         nargs = 1;
                     },
                     else => {
-                        printError(io, "(lua) error: {s}", .{co.toString(-1) orelse "(null)"});
+                        printError(io, "{s}", .{co.toString(-1) orelse "(error object is not a string)"});
                         return false;
                     },
                 }
@@ -276,9 +276,9 @@ pub fn Runtime(comptime Machine: type) type {
 
             const Stop = error{Stop};
 
-            /// Print why the program stops, as one "(c) error:" line.
+            /// Print why the program stops, as one error line.
             fn fail(p: *Program, comptime format: []const u8, args: anytype) Stop {
-                printError(p.executor.io, "(c) error: " ++ format, args);
+                printError(p.executor.io, format, args);
                 return error.Stop;
             }
 
@@ -303,7 +303,7 @@ pub fn Runtime(comptime Machine: type) type {
                     // lua_stack = [promise, n]
                     const n = if (co.isInteger(-1)) co.toInteger(-1).? else return p.fail("promise value must be an integer", .{});
                     co.pop(1);
-                    if (n < 1 or n > p.sent) return p.fail("Unknown promise", .{});
+                    if (n < 1 or n > p.sent) return p.fail("unknown promise", .{});
                     return p.take(n);
                 }
                 co.pop(1);
@@ -318,7 +318,7 @@ pub fn Runtime(comptime Machine: type) type {
                 _ = co.getField(index, "index");
                 defer co.pop(1);
                 const value = if (co.isInteger(-1)) co.toInteger(-1).? else return p.fail("Op.index must be an integer", .{});
-                return std.enums.fromInt(Operation, value) orelse p.fail("Unknown operation index", .{});
+                return std.enums.fromInt(Operation, value) orelse p.fail("unknown operation index", .{});
             }
 
             /// Read the Op table on top of the stack and queue it, leaving
@@ -351,7 +351,7 @@ pub fn Runtime(comptime Machine: type) type {
                 const co = p.co;
                 while (p.received < n) _ = try p.collect(true);
                 co.pushRef(p.responses);
-                if (co.rawGetIndex(-1, n) == .nil) return p.fail("Promise already resolved", .{});
+                if (co.rawGetIndex(-1, n) == .nil) return p.fail("promise already resolved", .{});
                 // lua_stack = [yielded, responses, response]
                 co.pushNil();
                 co.rawSetIndex(-3, n);
@@ -497,7 +497,7 @@ pub fn Set(comptime machines: anytype) type {
 }
 
 fn staticFull(io: std.Io) bool {
-    printError(io, "(c) error: static memory is too small", .{});
+    printError(io, "static memory is too small", .{});
     return false;
 }
 

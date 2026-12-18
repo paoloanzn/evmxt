@@ -200,7 +200,7 @@ fn call(m: *Machine, s: Scratch, message: *Error, contract: *const lua_abi.Call)
 /// Return a new random wallet. A 64-byte public key, without the 0x04
 /// marker. The wallet does not become the active one.
 fn walletCreate(m: *Machine, message: *Error) Failure!NewWallet {
-    var key = m.secp.generateKey(m.io) catch return message.fail("Failed to create wallet", .{});
+    var key = m.secp.generateKey(m.io) catch return message.fail("failed to create wallet", .{});
     defer key.wipe();
     const public_key = m.secp.publicKey(&key).?;
     return .{
@@ -214,12 +214,12 @@ fn walletCreate(m: *Machine, message: *Error) Failure!NewWallet {
 fn getChainId(m: *Machine, s: Scratch, message: *Error) Failure!i64 {
     if (!m.node.configured()) return message.fail("evm.get_chain_id requires an RPC URL", .{});
 
-    const response = try m.query(s, message, "eth_chainId", .{}, "Failed to query eth_chainId");
+    const response = try m.query(s, message, "eth_chainId", .{}, "failed to query eth_chainId");
     var bytes: [8]u8 = undefined;
     const value = hex.decode(response, &bytes) orelse &.{};
-    if (value.len == 0) return message.fail("Failed to decode eth_chainId", .{});
+    if (value.len == 0) return message.fail("failed to decode eth_chainId", .{});
     const chain_id = hex.readBig(u64, value);
-    const result = std.math.cast(i64, chain_id) orelse return message.fail("Chain ID exceeds the Lua integer range", .{});
+    const result = std.math.cast(i64, chain_id) orelse return message.fail("chain ID exceeds the Lua integer range", .{});
 
     m.state.put(keys.chain_id, chain_id);
     return result;
@@ -240,10 +240,10 @@ fn getNonce(m: *Machine, s: Scratch, message: *Error) Failure!i64 {
     if (!m.node.configured()) return message.fail("evm.get_nonce requires an RPC URL", .{});
 
     const address = hex.encode(20, &wallet.address);
-    const response = try m.query(s, message, "eth_getTransactionCount", .{ @as([]const u8, &address), "pending" }, "Failed to query eth_getTransactionCount");
+    const response = try m.query(s, message, "eth_getTransactionCount", .{ @as([]const u8, &address), "pending" }, "failed to query eth_getTransactionCount");
     const nonce = hex.parseQuantity(u64, response) orelse
-        return message.fail("Invalid nonce returned by eth_getTransactionCount", .{});
-    const result = std.math.cast(i64, nonce) orelse return message.fail("Nonce exceeds the Lua integer range", .{});
+        return message.fail("invalid nonce returned by eth_getTransactionCount", .{});
+    const result = std.math.cast(i64, nonce) orelse return message.fail("nonce exceeds the Lua integer range", .{});
 
     m.state.put(keys.nonce, nonce);
     return result;

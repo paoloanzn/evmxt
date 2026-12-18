@@ -27,14 +27,14 @@ pub fn main(init: std.process.Init) u8 {
     const gpa = init.gpa;
 
     const config = Lua.init(&gpa) orelse {
-        runtime.printError(io, "Failed to create Lua state", .{});
+        runtime.printError(io, "failed to create Lua state", .{});
         return 1;
     };
     defer config.close();
     config.openLibs();
 
     if (!config.loadFile("config.lua") or !config.pcall(0, 0)) {
-        runtime.printError(io, "Failed to load configuration: {s}", .{config.toString(-1) orelse "non-string Lua error"});
+        runtime.printError(io, "failed to load config.lua: {s}", .{config.toString(-1) orelse "(error object is not a string)"});
         return 1;
     }
     if (config.getGlobal("global_config") != .table) {

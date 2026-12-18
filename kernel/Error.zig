@@ -5,10 +5,10 @@
 //!   missing wallet or a node that does not answer. The kernel's state is
 //!   still sound. The code that fails records the message with `fail` and
 //!   returns `error.OperationFailed`; the runtime then stops program.lua
-//!   cleanly and prints "(c) error: <message>".
+//!   cleanly and prints "error: <message>".
 //! - Programmer: the kernel broke one of its own promises, so its state can
-//!   no longer be trusted. `panic` prints "(c) bug: <message>" and crashes at
-//!   once, in every build mode, so that nothing more runs on that state.
+//!   no longer be trusted. `panic` prints "internal error: <message>" and crashes
+//!   at once, in every build mode, so that nothing more runs on that state.
 //!
 //! Anything Lua, config.lua, a node or the system can cause is operational.
 //! Only what no input can cause is a programmer error. A fact a function
@@ -36,7 +36,7 @@ pub fn fail(message: *Error, comptime format: []const u8, args: anytype) Failure
 
 /// A programmer error: print the message and crash.
 pub fn panic(comptime format: []const u8, args: anytype) noreturn {
-    std.debug.panic("(c) bug: " ++ format, args);
+    std.debug.panic("internal error: " ++ format, args);
 }
 
 test "Error: fail records the text" {
