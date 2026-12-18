@@ -1,73 +1,60 @@
-//! Native helpers for lua-lib/wallet.lua: key derivation and the OS keychain
-//! (macOS Security, Linux Secret Service). Keychain access only: no files,
+//! The OS keychain (macOS Security, Linux Secret Service): secret strings
+//! stored by service and account. Keychain access only: no files,
 //! subprocesses or storage fallback.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const extension = @import("extensions.zig");
 const kernel = extension.kernel;
-const crypto = kernel.crypto;
-const eth = kernel.evm.eth;
-const hex = kernel.hex;
 
 const Lua = extension.Lua;
 
 pub const functions = .{
-    .derive = derive,
-    .request = request,
+    .store = store,
+    .load = load,
+    .delete = delete,
+    .list = list,
 };
 
-/// derive(private_key): the public key (64 bytes, without the 0x04 marker)
-/// and the address of a "0x" + 64 hex digit private key, as lowercase 0x hex.
-fn derive(l: Lua) extension.Error!c_int {
-    const text = l.checkString(1);
-    var key: eth.PrivateKey = undefined;
-    defer key.wipe();
-    if (text.len != 66 or text[0] != '0' or text[1] != 'x' or hex.decode(text, &key.bytes) == null)
-        return invalidKey(l);
+/// The longest account name `list` returns.
+const max_account = 255;
 
-    // A context per call, on the stack: derive is rare and the context small.
-    var region: [1024]u8 align(16) = undefined;
-    var static_owner: std.heap.FixedBufferAllocator = .init(&region);
-    var seed: [32]u8 = undefined;
-    std.Io.Threaded.global_single_threaded.io().random(&seed);
-    const secp = crypto.Secp256k1.init(.init(&static_owner), &seed) catch return invalidKey(l);
-    defer secp.deinit();
-
-    const public_key = secp.publicKey(&key) orelse return invalidKey(l);
-    l.pushString(&hex.encode(64, &public_key));
-    l.pushString(&hex.encode(20, &eth.address(&public_key)));
-    return 2;
+/// store(service, account, value): store or replace the value; whether it
+/// succeeded.
+fn store(l: Lua) extension.Error!c_int {
+    try keychain.request(l, .store, l.checkString(1), l.checkString(2), l.checkString(3));
+    return 1;
 }
 
-fn invalidKey(l: Lua) extension.Error {
-    return extension.fail(l, "Invalid private key or unavailable crypto provider", .{});
+/// load(service, account): the value, or nil.
+fn load(l: Lua) extension.Error!c_int {
+    try keychain.request(l, .load, l.checkString(1), l.checkString(2), null);
+    return 1;
+}
+
+/// delete(service, account): whether a value was deleted.
+fn delete(l: Lua) extension.Error!c_int {
+    try keychain.request(l, .delete, l.checkString(1), l.checkString(2), null);
+    return 1;
+}
+
+/// list(service): a table of the service's accounts.
+fn list(l: Lua) extension.Error!c_int {
+    try keychain.request(l, .list, l.checkString(1), null, null);
+    return 1;
 }
 
 const Action = enum { store, load, delete, list };
-
-/// request(action, address, payload): one keychain action on this
-/// application's entries, keyed by address. store and delete return whether
-/// they succeeded, load the payload or nil, list a table of addresses.
-fn request(l: Lua) extension.Error!c_int {
-    const action = l.checkOption(1, Action);
-    const address = if (action != .list) l.checkString(2) else null;
-    const payload = if (action == .store) l.checkString(3) else null;
-    try keychain.request(l, action, address, payload);
-    return 1;
-}
 
 /// Each keychain pushes one result, or fails.
 const keychain = switch (builtin.os.tag) {
     .macos => macos_keychain,
     .linux => linux_keychain,
-    else => @compileError("wallet storage supports only macOS and Linux"),
+    else => @compileError("the keychain supports only macOS and Linux"),
 };
 
-const service = "org.stx.wallet";
-
-/// Generic password items of the Security framework, with `service` as the
-/// service and the address as the account.
+/// Generic password items of the Security framework, by service and
+/// account.
 const macos_keychain = struct {
     /// Any Core Foundation object.
     const Ref = *const anyopaque;
@@ -123,19 +110,19 @@ const macos_keychain = struct {
     extern fn SecItemDelete(query: Ref) i32;
     extern fn SecItemCopyMatching(query: Ref, result: *?Ref) i32;
 
-    fn request(l: Lua, action: Action, address: ?[:0]const u8, payload: ?[:0]const u8) extension.Error!void {
+    fn request(l: Lua, action: Action, service: [:0]const u8, account: ?[:0]const u8, value: ?[:0]const u8) extension.Error!void {
         const query = newDictionary();
         defer CFRelease(query);
         CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
         setString(query, kSecAttrService, service);
-        if (address) |account| setString(query, kSecAttrAccount, account);
+        if (account) |name| setString(query, kSecAttrAccount, name);
 
         var result: ?Ref = null;
         defer if (result) |object| CFRelease(object);
         var status: i32 = undefined;
         switch (action) {
             .store => {
-                const bytes = std.mem.sliceTo(payload.?, 0);
+                const bytes = value.?;
                 const data = CFDataCreate(null, bytes.ptr, @intCast(bytes.len)).?;
                 defer CFRelease(data);
                 const update = newDictionary();
@@ -175,12 +162,12 @@ const macos_keychain = struct {
                     var i: isize = 0;
                     while (i < CFArrayGetCount(items)) : (i += 1) {
                         const item = CFArrayGetValueAtIndex(items, i);
-                        var buffer: [43]u8 = undefined;
-                        const account = CFDictionaryGetValue(item, kSecAttrAccount) orelse {
+                        var buffer: [max_account + 1]u8 = undefined;
+                        const name = CFDictionaryGetValue(item, kSecAttrAccount) orelse {
                             status = decode_failed;
                             break;
                         };
-                        if (CFStringGetCString(account, &buffer, buffer.len, utf8) == 0) {
+                        if (CFStringGetCString(name, &buffer, buffer.len, utf8) == 0) {
                             status = decode_failed;
                             break;
                         }
@@ -205,8 +192,8 @@ const macos_keychain = struct {
     }
 };
 
-/// Secret Service items (libsecret) of the `service` schema, with the address
-/// as the "address" attribute, in the default collection.
+/// Secret Service items (libsecret) in the default collection, of a schema
+/// named after the service, with the account as the "account" attribute.
 const linux_keychain = struct {
     const GError = opaque {};
     const GHashTable = opaque {};
@@ -229,15 +216,11 @@ const linux_keychain = struct {
         reserved7: ?*anyopaque = null,
     };
 
-    const schema: Schema = .{
-        .name = service,
-        .flags = 0, // SECRET_SCHEMA_NONE
-        .attributes = blk: {
-            var attributes: [32]SchemaAttribute = @splat(.{ .name = null, .type = 0 });
-            attributes[0] = .{ .name = "address", .type = 0 }; // SECRET_SCHEMA_ATTRIBUTE_STRING
-            break :blk attributes;
-        },
-    };
+    fn schemaOf(service: [:0]const u8) Schema {
+        var attributes: [32]SchemaAttribute = @splat(.{ .name = null, .type = 0 });
+        attributes[0] = .{ .name = "account", .type = 0 }; // SECRET_SCHEMA_ATTRIBUTE_STRING
+        return .{ .name = service, .flags = 0, .attributes = attributes }; // SECRET_SCHEMA_NONE
+    }
 
     // SECRET_SEARCH_ALL | SECRET_SEARCH_UNLOCK | SECRET_SEARCH_LOAD_SECRETS
     const search_flags: c_int = 1 << 1 | 1 << 2 | 1 << 3;
@@ -258,18 +241,19 @@ const linux_keychain = struct {
     extern fn g_list_free_full(list: ?*GList, free: *const fn (?*anyopaque) callconv(.c) void) void;
     extern fn g_error_free(err: *GError) void;
 
-    fn request(l: Lua, action: Action, address: ?[:0]const u8, payload: ?[:0]const u8) extension.Error!void {
+    fn request(l: Lua, action: Action, service: [:0]const u8, account: ?[:0]const u8, value: ?[:0]const u8) extension.Error!void {
+        const schema = schemaOf(service);
         var err: ?*GError = null;
         defer if (err) |e| g_error_free(e);
         var locked = false;
 
         if (action == .store) {
-            // Matching addresses are replaced in the persistent default collection.
-            const stored = secret_password_store_sync(&schema, "default", "stx wallet", payload.?, null, &err, @as([*:0]const u8, "address"), address.?.ptr, @as(?*anyopaque, null));
+            // A matching account is replaced in the persistent default collection.
+            const stored = secret_password_store_sync(&schema, "default", service, value.?, null, &err, @as([*:0]const u8, "account"), account.?.ptr, @as(?*anyopaque, null));
             l.pushBoolean(stored != 0);
         } else {
             const attributes = secret_attributes_build(&schema, @as(?*anyopaque, null)).?;
-            if (address) |value| _ = g_hash_table_insert(attributes, g_strdup("address"), g_strdup(value));
+            if (account) |name| _ = g_hash_table_insert(attributes, g_strdup("account"), g_strdup(name));
 
             // Request access for reads and deletes, including locked entries.
             const items = secret_service_search_sync(null, &schema, attributes, search_flags, null, &err);
@@ -284,9 +268,9 @@ const linux_keychain = struct {
             }
             var count: kernel.lua.Integer = 0;
             var node = items;
-            while (node) |list| : (node = list.next) {
+            while (node) |entry| : (node = entry.next) {
                 if (err != null) break;
-                const item: *SecretItem = @ptrCast(list.data.?);
+                const item: *SecretItem = @ptrCast(entry.data.?);
                 // A search can succeed even when the user declines to unlock an item.
                 const secret = secret_item_get_secret(item) orelse {
                     locked = true;
@@ -297,9 +281,9 @@ const linux_keychain = struct {
                     .list => {
                         const item_attributes = secret_item_get_attributes(item);
                         defer g_hash_table_unref(item_attributes);
-                        if (g_hash_table_lookup(item_attributes, "address")) |account| {
+                        if (g_hash_table_lookup(item_attributes, "account")) |name| {
                             count += 1;
-                            l.pushString(std.mem.span(account));
+                            l.pushString(std.mem.span(name));
                             l.rawSetIndex(-2, count);
                         }
                     },
@@ -310,9 +294,9 @@ const linux_keychain = struct {
                     },
                     .load => {
                         var size: usize = 0;
-                        const value = secret_value_get(secret, &size);
+                        const secret_bytes = secret_value_get(secret, &size);
                         l.pop(1);
-                        l.pushString(value[0..size]);
+                        l.pushString(secret_bytes[0..size]);
                         break;
                     },
                     .store => unreachable,
@@ -324,39 +308,14 @@ const linux_keychain = struct {
     }
 };
 
-test "derive: public key and address of a known key" {
-    var out: [256]u8 = undefined;
-    const code =
-        \\local public_key, address = native.derive("0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318")
-        \\return #public_key .. " " .. address
-    ;
-    try std.testing.expectEqualStrings("130 0x2c7536e3605d9c16a7a3d7b1898e529396a65c23", try extension.testRun(@This(), code, &out));
-}
-
-test "derive: invalid keys" {
-    var out: [256]u8 = undefined;
-    const message = "error: test:1: Invalid private key or unavailable crypto provider";
-    const calls = [_][:0]const u8{
-        "return native.derive('0x' .. ('00'):rep(32))",
-        "return native.derive('0x' .. ('ff'):rep(32))",
-        "return native.derive('0X' .. ('11'):rep(32))",
-        "return native.derive('0x' .. ('11'):rep(31))",
-        "return native.derive('0x' .. ('11'):rep(31) .. '1g')",
-        "return native.derive('0x' .. ('11'):rep(32) .. '\\0')",
-    };
-    for (calls) |code| {
-        try std.testing.expectEqualStrings(message, try extension.testRun(@This(), code, &out));
-    }
-}
-
-test "request: argument errors" {
+test "keychain: argument errors" {
     var out: [256]u8 = undefined;
     try std.testing.expectEqualStrings(
-        "error: test:1: bad argument #1 to 'request' (invalid option 'save')",
-        try extension.testRun(@This(), "return native.request('save', '0x00')", &out),
+        "error: test:1: bad argument #3 to 'store' (string expected, got no value)",
+        try extension.testRun(@This(), "return native.store('org.stx.test', 'a')", &out),
     );
     try std.testing.expectEqualStrings(
-        "error: test:1: bad argument #3 to 'request' (string expected, got no value)",
-        try extension.testRun(@This(), "return native.request('store', '0x00')", &out),
+        "error: test:1: bad argument #1 to 'list' (string expected, got no value)",
+        try extension.testRun(@This(), "return native.list()", &out),
     );
 }

@@ -131,14 +131,15 @@ local function parse(source)
 end
 
 -- Load only when compiling, so importing Call/Op needs no native module.
-local native
+local hash
 local directory = assert(debug.getinfo(1, "S").source:match("^@(.*/)"))
+-- The first 4 bytes of the signature's Keccak-256 hash, as a raw string.
 local function selector(signature)
-    if not native then
-        native = assert(package.loadlib(directory .. "../extensions/extensions.so",
-            "luaopen_compiler_native"))()
+    if not hash then
+        hash = assert(package.loadlib(directory .. "../extensions/extensions.so",
+            "luaopen_hash_native"))()
     end
-    return native.selector(signature)
+    return hash.keccak256(signature):sub(1, 4)
 end
 
 -- Compile types into a value-independent descriptor tree and function selector.

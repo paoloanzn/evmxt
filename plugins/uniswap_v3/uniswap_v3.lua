@@ -35,9 +35,9 @@ local Op, send_op = ops.Op, ops.send_op
 
 local M = {}
 local directory = assert(debug.getinfo(1, "S").source:match("^@(.*/)"))
-local native = assert(package.loadlib(
+local uint = assert(package.loadlib(
     directory .. "../../lua-lib/extensions/extensions.so",
-    "luaopen_uniswap_v3_native"
+    "luaopen_uint_native"
 ))()
 
 ---@enum UniswapV3Fee
@@ -48,10 +48,23 @@ M.FEE = {
     HIGH = 10000,
 }
 
--- Compute floor(sqrt(amount1 / amount0) * 2^96) in the native binding.
--- The positive token base-unit amounts may be integers or 0x hex strings.
----@type fun(amount1: integer|string, amount0: integer|string): string
-M.sqrtPriceLimitX96 = native.sqrtPriceLimitX96
+-- Uniswap V3 stores sqrt(token1 / token0) as a Q64.96 number. This is
+-- floor(sqrt(amount1 / amount0) * 2^96) = floor(sqrt((amount1 << 192) // amount0)):
+-- taking the integer quotient first does not change the final floor. The
+-- positive token base-unit amounts may be integers or 0x hex strings; the
+-- result is 0x hex, as a uint160 Call argument takes it.
+---@param amount1 integer|string
+---@param amount0 integer|string
+---@return string
+function M.sqrtPriceLimitX96(amount1, amount0)
+    amount1, amount0 = uint.new(amount1), uint.new(amount0)
+    if amount1 < 1 then error("amount1 must be positive", 2) end
+    if amount0 < 1 then error("amount0 must be positive", 2) end
+    local price = uint.sqrt((amount1 << 192) // amount0)
+    if price < 1 then error("sqrtPriceLimitX96 underflows uint160", 2) end
+    if price >= uint.new(1) << 160 then error("sqrtPriceLimitX96 exceeds uint160", 2) end
+    return tostring(price)
+end
 
 M.exactInputSingle = Call.compile("exactInputSingle", {
     "(address,address,uint24,address,uint256,uint256,uint160)",

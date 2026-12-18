@@ -24,6 +24,7 @@
 - Where a call goes must not be part of the call: it must be the chain's target, given with the Op.
 - The kernel must encode calls from compiled descriptors and must never parse type strings per call. This is what makes calls fast.
 - A new argument type must be added as a kernel encoder, not as a Lua-side extension.
+- A Lua extension (`lua-lib/extensions/`) must be a primitive named after what it does, not after the code that calls it. What a caller builds from primitives must be Lua.
 - The core must only provide primitives (`Call.compile`, Ops and their targets) and must know nothing about any specific program or protocol.
 - What one protocol needs (its prefixes, argument types, targets and addresses) must live in a plugin in `plugins/<protocol>/`.
 - A plugin must build its calls from plain data, so that every byte and account it sends is visible in the plugin file.

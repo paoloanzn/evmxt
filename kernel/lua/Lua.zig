@@ -323,19 +323,6 @@ pub fn checkString(l: Lua, arg: c_int) [:0]const u8 {
     return ptr[0..len :0];
 }
 
-/// luaL_checkoption: argument `arg` as the field of `E` it names. The
-/// fields must keep their default values 0, 1, 2, ...
-pub fn checkOption(l: Lua, arg: c_int, comptime E: type) E {
-    const names = comptime blk: {
-        const fields = std.meta.fieldNames(E);
-        var list: [fields.len + 1:null]?[*:0]const u8 = undefined;
-        for (fields, 0..) |name, i| list[i] = name;
-        list[fields.len] = null;
-        break :blk list;
-    };
-    return @fromBackingInt(@intCast(c.luaL_checkoption(l.L, arg, null, &names)));
-}
-
 /// luaL_checkversion: refuse a Lua with another version or number sizes.
 pub fn checkVersion(l: Lua) void {
     c.luaL_checkversion_(l.L, c.LUA_VERSION_NUM, c.LUAL_NUMSIZES);

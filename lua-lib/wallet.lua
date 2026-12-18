@@ -22,13 +22,20 @@
 ---@field public_key string 0x-prefixed, 64-byte public key (without the 04 prefix).
 ---@field address string 0x-prefixed, 20-byte address.
 
--- Load the native binding beside this module.
+-- Load the native extensions beside this module.
 local directory = assert(debug.getinfo(1, "S").source:match("^@(.*/)"),
     "Cannot locate the wallet module directory")
-local open_native = assert(package.loadlib(directory .. "extensions/extensions.so",
-    "luaopen_wallet_native"))
-local native = open_native()
+local function extension(name)
+    return assert(package.loadlib(directory .. "extensions/extensions.so",
+        "luaopen_" .. name .. "_native"))()
+end
+local hash = extension("hash")
+local keychain = extension("keychain")
+local secp256k1 = extension("secp256k1")
 local M = {}
+
+-- The keychain service that holds the wallets, keyed by address.
+local service = "org.stx.wallet"
 
 ---@param value string
 ---@param bytes integer
@@ -38,6 +45,26 @@ local function hex(value, bytes)
         and value:match("^0x[0-9a-fA-F]+$"), "Invalid wallet hex value")
 
     return value:lower()
+end
+
+---@param bytes string
+---@return string
+local function tohex(bytes)
+    return "0x" .. (bytes:gsub(".", function(c)
+        return string.format("%02x", c:byte())
+    end))
+end
+
+-- The public key and the address of a private key, as lowercase 0x hex.
+---@param private_key string
+---@return string public_key
+---@return string address
+local function derive(private_key)
+    local public_key = secp256k1.public_key((private_key:sub(3):gsub("..", function(h)
+        return string.char(tonumber(h, 16))
+    end)))
+    -- An address is the last 20 bytes of the public key's hash.
+    return tohex(public_key), tohex(hash.keccak256(public_key):sub(13))
 end
 
 -- Encode lengths and bytes so metadata can contain any characters.
@@ -87,7 +114,7 @@ end
 ---@return boolean|nil
 ---@return string|nil error
 local function request(action, address, payload)
-    local ok, result = pcall(native.request, action, address, payload)
+    local ok, result = pcall(keychain[action], service, address, payload)
 
     if ok then
         return result
@@ -106,7 +133,7 @@ function M.store(address, private_key, tags)
     address = hex(address, 20)
     private_key = hex(private_key, 32)
 
-    local _, derived = native.derive(private_key)
+    local _, derived = derive(private_key)
     assert(address == derived, "Private key does not match address")
 
     -- Store the key and metadata together in the keychain.
@@ -128,7 +155,7 @@ function M.load(address)
 
     -- The first 66 characters hold the private key, including 0x.
     local private_key = hex(payload:sub(1, 66), 32)
-    local public_key, derived = native.derive(private_key)
+    local public_key, derived = derive(private_key)
     assert(address == derived, "Stored private key does not match address")
 
     return {

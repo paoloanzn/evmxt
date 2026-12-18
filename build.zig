@@ -150,7 +150,7 @@ fn extensionsModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         },
     });
     module.linkLibrary(secp256k1);
-    // The keychains of wallet.zig.
+    // The keychains of keychain.zig.
     switch (target.result.os.tag) {
         .macos => {
             module.linkFramework("Security", .{});
