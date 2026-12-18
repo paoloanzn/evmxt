@@ -135,6 +135,10 @@ pub const Codepoints = struct {
 
     pub fn next(it: *Codepoints) ?u21 {
         if (it.at >= it.bytes.len) return null;
+        if (it.bytes[it.at] < 0x80) {
+            it.at += 1;
+            return it.bytes[it.at - 1];
+        }
         const len = std.unicode.utf8ByteSequenceLength(it.bytes[it.at]) catch {
             it.at += 1;
             return 0xfffd;

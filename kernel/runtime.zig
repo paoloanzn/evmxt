@@ -109,7 +109,7 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
         /// that are never touched cost nothing.
         const static_size = lane_count * (request_ring_size + result_ring_size + 2 * max_pending * @sizeOf(Results.Item)) +
             (if (@hasDecl(Machine, "static_size")) Machine.static_size else 0) +
-            Ui.static_size + ui.max_windows * @sizeOf(ui.View.Builder) + 64 * 1024;
+            Ui.static_size + 64 * 1024;
         var static_region: [static_size]u8 align(std.heap.page_size_min) = undefined;
 
         fn Union(comptime Payload: anytype) type {

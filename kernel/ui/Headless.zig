@@ -207,7 +207,7 @@ fn parse(h: *Headless, line: []const u8) ?Input.Event {
 fn hasWidget(s: *const Shown, id: []const u8, index: u32) bool {
     const frame = s.frame orelse return false;
     for (frame.items) |*item| {
-        if (item.kind == .cell or !std.mem.eql(u8, item.id, id)) continue;
+        if (!std.mem.eql(u8, item.id, id)) continue;
         if (index == 0 or item.index == index) return true;
     }
     return false;
@@ -219,16 +219,6 @@ fn printTree(w: *std.Io.Writer, s: *const Shown, frame: *const View.Frame) void 
     var depth: usize = 0;
     for (frame.items, 0..) |*item, i| {
         while (depth > 0 and i >= ends[depth - 1]) depth -= 1;
-        if (item.kind == .cell) {
-            if (item.hint == 1) {
-                w.splatByteAll(' ', 2 * depth + 2) catch return;
-                w.print("row {d}:", .{item.index}) catch return;
-            }
-            w.print(" {s}", .{item.text}) catch return;
-            const next_is_cell = i + 1 < frame.items.len and frame.items[i + 1].kind == .cell and frame.items[i + 1].hint != 1;
-            if (!next_is_cell) w.writeByte('\n') catch return;
-            continue;
-        }
         w.splatByteAll(' ', 2 * depth + 2) catch return;
         w.print("{t}", .{item.kind}) catch return;
         if (item.id.len != 0) w.print(" {s}", .{item.id}) catch return;
@@ -253,7 +243,15 @@ fn printTree(w: *std.Io.Writer, s: *const Shown, frame: *const View.Frame) void 
         }
         if (item.flag and item.kind != .toggle) w.writeAll(" disabled") catch return;
         w.writeByte('\n') catch return;
-        if (item.size > 1 and item.kind != .table and depth < ends.len) {
+        for (item.cells, 0..) |*cell, c| {
+            if (c == 0 or item.cells[c - 1].row != cell.row) {
+                w.splatByteAll(' ', 2 * depth + 2) catch return;
+                w.print("row {d}:", .{cell.row}) catch return;
+            }
+            w.print(" {s}", .{cell.text}) catch return;
+            if (c + 1 == item.cells.len or item.cells[c + 1].row != cell.row) w.writeByte('\n') catch return;
+        }
+        if (item.size > 1 and depth < ends.len) {
             ends[depth] = i + item.size;
             depth += 1;
         }

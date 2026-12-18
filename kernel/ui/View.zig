@@ -44,8 +44,6 @@ pub const Kind = enum(u8) {
     each,
     /// Its child, when a slot is truthy.
     when,
-    /// A table's cell, only in Frames.
-    cell,
 };
 
 /// Text in a pool: `off` and `len` bytes.
@@ -150,7 +148,6 @@ fn compileNode(b: *Builder, l: Lua, table: c_int, keys: c_int, path: []const u8,
         return message.fail("{s} has no widget kind", .{path});
     };
     l.pop(1);
-    if (kind == .cell) return message.fail("{s}: cell is not a widget", .{path});
 
     var node: Node = .{ .kind = kind };
     node.id = try literal(b, l, table, "id", path, message);
@@ -286,6 +283,16 @@ pub const Item = struct {
     /// A select's chosen option, or -1.
     choice: i32 = -1,
     hint: f32 = 0,
+    /// A table's cells, row by row.
+    cells: []const Cell = &.{},
+};
+
+/// One value of a table, as text.
+pub const Cell = struct {
+    /// Its row and column, from 1.
+    row: u32,
+    column: u32,
+    text: []const u8,
 };
 
 /// A view filled with values: what one window shows. Its texts point into
@@ -301,16 +308,19 @@ pub const Frame = struct {
 /// Where `apply` writes a Frame.
 pub const FrameBuffer = struct {
     items: [max_items]Item = undefined,
+    cells: [max_cells]Cell = undefined,
     pool: [max_frame_pool]u8 = undefined,
     frame: Frame = .{},
 
-    pub const max_items = 4096;
-    pub const max_frame_pool = 128 * 1024;
+    pub const max_items = 16 * 1024;
+    pub const max_cells = 32 * 1024;
+    pub const max_frame_pool = 512 * 1024;
 };
 
 const Writer = struct {
     out: *FrameBuffer,
     count: u32 = 0,
+    cell_count: u32 = 0,
     pool_len: u32 = 0,
     view: View,
     l: Lua,
@@ -447,26 +457,29 @@ const Writer = struct {
                     }
                 }
             },
-            .table => item.aux = try w.copy(n.text),
+            .table => {
+                item.aux = try w.copy(n.text);
+                item.cells = try w.cells(n, scope);
+            },
             .column, .row, .spacer, .separator => {},
-            .each, .when, .cell => unreachable,
+            .each, .when => unreachable,
         }
         l.setTop(top);
         const item_at = try w.add(item);
         switch (n.kind) {
             .column, .row => try w.emitAll(at + 1, at + n.size, scope, item.key, index),
-            .table => try w.cells(n, scope),
             else => {},
         }
         w.out.items[item_at].size = w.count - item_at;
     }
 
     /// A table's rows, a list of lists, as one cell per value.
-    fn cells(w: *Writer, n: *const Node, scope: c_int) Error!void {
+    fn cells(w: *Writer, n: *const Node, scope: c_int) Error![]const Cell {
         const l = w.l;
+        const first = w.cell_count;
         w.push(n.value, scope);
         const rows = l.getTop();
-        if (!l.isTable(rows)) return;
+        if (!l.isTable(rows)) return &.{};
         const row_count = l.rawLen(rows);
         for (1..row_count + 1) |r| {
             _ = l.rawGetIndex(rows, @intCast(r));
@@ -475,13 +488,16 @@ const Writer = struct {
                 const cell_count = l.rawLen(row);
                 for (1..cell_count + 1) |c| {
                     _ = l.rawGetIndex(row, @intCast(c));
-                    const text = try w.valueText(&.{ .kind = .cell });
-                    _ = try w.add(.{ .kind = .cell, .index = @intCast(r), .text = text, .hint = @floatFromInt(c) });
+                    const text = try w.valueText(&.{ .kind = .text });
+                    if (w.cell_count == FrameBuffer.max_cells) return w.message.fail("the view shows more than {d} table cells", .{FrameBuffer.max_cells});
+                    w.out.cells[w.cell_count] = .{ .row = @intCast(r), .column = @intCast(c), .text = text };
+                    w.cell_count += 1;
                     l.pop(1);
                 }
             }
             l.setTop(rows);
         }
+        return w.out.cells[first..w.cell_count];
     }
 };
 
@@ -515,6 +531,13 @@ pub fn apply(l: Lua, compiled: c_int, values: c_int, out: *FrameBuffer, message:
             hash.update(std.mem.asBytes(&text.len));
             hash.update(text);
         }
+        hash.update(std.mem.asBytes(&item.cells.len));
+        for (item.cells) |*cell| {
+            hash.update(std.mem.asBytes(&cell.row));
+            hash.update(std.mem.asBytes(&cell.column));
+            hash.update(std.mem.asBytes(&cell.text.len));
+            hash.update(cell.text);
+        }
     }
     out.frame = .{ .items = out.items[0..w.count], .hash = hash.final(), .serial = out.frame.serial };
     return &out.frame;
@@ -538,11 +561,47 @@ pub fn push(view: View, l: Lua, keys: c_int) void {
 
 /// `value` with exactly `decimals` digits after the point, rounded half
 /// away from zero. Values too large for the buffer show as "?".
+///
+/// The exact path rounds the shortest decimal form of `value`, so 1.005
+/// shows as 1.01. Most values are instead scaled to an integer and
+/// printed as one, several times faster: that rounds the same unless the
+/// scaled value is about a half from an integer, where the exact path
+/// decides.
 fn formatFixed(buffer: []u8, value: f64, decimals: u8) []const u8 {
-    return std.fmt.bufPrint(buffer, "{d:.[1]}", .{ value, decimals }) catch "?";
+    const scaled = @abs(value) * std.math.pow(f64, 10, @floatFromInt(decimals));
+    const near_half = @abs(scaled - @floor(scaled) - 0.5) <= @max(scaled, 1) * 0x1p-40;
+    if (decimals > 15 or !(scaled < 0x1p52) or near_half)
+        return std.fmt.bufPrint(buffer, "{d:.[1]}", .{ value, decimals }) catch "?";
+    const units: u64 = @intFromFloat(@round(scaled));
+    const unit = std.math.powi(u64, 10, decimals) catch unreachable;
+    var writer: std.Io.Writer = .fixed(buffer);
+    if (std.math.signbit(value)) writer.writeByte('-') catch return "?";
+    writer.print("{d}", .{units / unit}) catch return "?";
+    if (decimals != 0) writer.print(".{d:0>[1]}", .{ units % unit, decimals }) catch return "?";
+    return writer.buffered();
 }
 
 const testing = std.testing;
+
+test "View: formatFixed matches the exact formatting" {
+    var prng: std.Random.DefaultPrng = .init(7);
+    const random = prng.random();
+    var fast: [64]u8 = undefined;
+    var exact: [64]u8 = undefined;
+    const special = [_]f64{ 0, -0.0, 0.5, -0.5, 1.005, 1.115, 2.675, -2.675, 0.285, 1e15, -1e-9, 123456789.125, 4503599627370495.5 };
+    for (0..200_000) |i| {
+        const decimals: u8 = @intCast(i % 9);
+        const value = if (i < special.len * 9) special[i / 9] else switch (i % 3) {
+            0 => (random.float(f64) - 0.5) * 2e6,
+            1 => @as(f64, @floatFromInt(random.intRangeAtMost(i64, -1_000_000, 1_000_000))) / 1000 + 0.0005,
+            else => (random.float(f64) - 0.5) * 1e-3,
+        };
+        try testing.expectEqualStrings(
+            try std.fmt.bufPrint(&exact, "{d:.[1]}", .{ value, decimals }),
+            formatFixed(&fast, value, decimals),
+        );
+    }
+}
 
 /// Compile the tree that `code` returns, then push the compiled view.
 fn testView(code: [:0]const u8, b: *Builder, l: Lua, message: *Diagnostic) !void {
@@ -607,6 +666,27 @@ test "View: compile names the node that is wrong" {
     var message: Diagnostic = .{};
     try testing.expectError(error.Failed, testView("return { kind = 'column', { kind = 'button', label = 'Go' } }", b, l, &message));
     try testing.expectEqualStrings("view[1]: a button needs an id", message.text);
+}
+
+test "View: a table's cells take no widgets" {
+    const gpa = testing.allocator;
+    const l = Lua.init(&gpa) orelse return error.OutOfMemory;
+    defer l.close();
+    l.openLibs();
+    const b = try testing.allocator.create(Builder);
+    defer testing.allocator.destroy(b);
+    var message: Diagnostic = .{};
+    try testView("return { kind = 'table', columns = { 'a', 'b' }, rows = 'rows' }", b, l, &message);
+    try testing.expect(l.loadString(
+        \\local r = {} for i = 1, 5000 do r[i] = { i, i * 0.5 } end return { rows = r }
+    ) and l.pcall(0, 1));
+    const out = try testing.allocator.create(FrameBuffer);
+    defer testing.allocator.destroy(out);
+    const frame = try apply(l, -2, -1, out, &message);
+    try testing.expectEqual(1, frame.items.len);
+    try testing.expectEqual(10_000, frame.items[0].cells.len);
+    try testing.expectEqual(5000, frame.items[0].cells[9_999].row);
+    try testing.expectEqualStrings("2500", frame.items[0].cells[9_999].text);
 }
 
 test "View: apply takes only a compiled view" {

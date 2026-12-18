@@ -235,7 +235,8 @@ pub fn frame(w: *Window, ctx: Context, events: []const Input.Event, d: *DrawList
     const f = w.latest();
     if (f.items.len == 0) return false;
 
-    w.layout(f, ctx.font);
+    // Input lands on the widgets where they are now.
+    if (events.len != 0) w.layout(f, ctx.font);
     for (events) |*input| w.handle(ctx, f, input);
     if (!g.dirty) return false;
     g.dirty = false;
@@ -290,14 +291,13 @@ fn measure(g: *Widgets, f: *const View.Frame, font: *const Font, i: usize) [2]f3
             break :size .{ width, control_height };
         },
         .table => size: {
-            var rows: f32 = 0;
-            var child = i + 1;
-            while (child < i + item.size) : (child += 1) rows = @max(rows, @as(f32, @floatFromInt(f.items[child].index)));
+            // Cells come row by row: the last one is in the last row.
+            const rows: f32 = if (item.cells.len == 0) 0 else @floatFromInt(item.cells[item.cells.len - 1].row);
             break :size .{ 200, if (item.hint > 0) item.hint else row_h * (rows + 1) };
         },
         .spacer => .{ item.hint, item.hint },
         .separator => .{ 1, 1 },
-        .cell, .each, .when => .{ 0, 0 },
+        .each, .when => .{ 0, 0 },
     };
     g.sizes[i] = size;
     return size;
@@ -335,10 +335,6 @@ fn place(g: *Widgets, f: *const View.Frame, i: usize, r: Rect) void {
                 place(g, f, child, .{ .x = x, .y = r.y + (r.h - h) / 2, .w = width, .h = h });
                 x += width + gapOf(item);
             }
-        },
-        .table => {
-            var child = i + 1;
-            while (child < i + item.size) : (child += 1) g.rects[child] = .{};
         },
         else => {},
     }
@@ -531,14 +527,12 @@ fn draw(w: *Window, ctx: Context, f: *const View.Frame, d: *DrawList) void {
     const view: Rect = .{ .w = g.width, .h = g.height };
     d.reset(view);
     d.fill(view, theme.background);
-    var i: usize = 0;
-    while (i < f.items.len) {
-        const item = &f.items[i];
-        const r = g.rects[i];
+    for (f.items, g.rects[0..f.items.len], 0..) |*item, r, i| {
+        if (r.y > view.h or r.y + r.h < 0) continue; // out of sight
         const ty = r.y + (r.h - font.line_height) / 2;
         const hovered = item.key == g.hover and !item.flag;
         switch (item.kind) {
-            .column, .row, .spacer, .cell, .each, .when => {},
+            .column, .row, .spacer, .each, .when => {},
             .text => _ = d.text(r.x, ty, item.text, theme.text),
             .number => _ = d.text(r.x, ty, item.text, theme.text),
             .separator => d.fill(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, theme.border),
@@ -586,8 +580,6 @@ fn draw(w: *Window, ctx: Context, f: *const View.Frame, d: *DrawList) void {
             },
             .table => drawTable(g, f, i, d, font, view),
         }
-        // A table draws its own cells.
-        i += if (item.kind == .table) item.size else 1;
     }
 }
 
@@ -597,10 +589,10 @@ fn drawTable(g: *Widgets, f: *const View.Frame, i: usize, d: *DrawList, font: *c
     const row_h = rowHeight(font);
     var columns: f32 = 0;
     var titles = std.mem.splitScalar(u8, item.aux, View.separator);
-    while (titles.next()) |_| columns += 1;
-    if (item.aux.len == 0) columns = 0;
-    var child = i + 1;
-    while (child < i + item.size) : (child += 1) columns = @max(columns, f.items[child].hint);
+    if (item.aux.len != 0) while (titles.next()) |_| {
+        columns += 1;
+    };
+    for (item.cells) |*cell| columns = @max(columns, @as(f32, @floatFromInt(cell.column)));
     if (columns == 0) return;
     const col_w = r.w / columns;
     d.fill(r, theme.panel);
@@ -613,12 +605,18 @@ fn drawTable(g: *Widgets, f: *const View.Frame, i: usize, d: *DrawList, font: *c
     const body: Rect = .{ .x = r.x, .y = r.y + row_h, .w = r.w, .h = r.h - row_h };
     const scroll = if (item.hint > 0) g.tableScroll(item.key).* else 0;
     d.setClip(body.intersect(view));
-    child = i + 1;
-    while (child < i + item.size) : (child += 1) {
-        const cell = &f.items[child];
-        const y = body.y + (@as(f32, @floatFromInt(cell.index)) - 1) * row_h - scroll;
-        if (y + row_h < body.y or y > body.y + body.h) continue;
-        _ = d.text(r.x + 8 + (cell.hint - 1) * col_w, y + 3, cell.text, theme.text);
+    // Only the rows in sight: cells come row by row, so the first one in
+    // sight is found by bisection.
+    const first_row: u32 = @intFromFloat(@max(0, @floor(scroll / row_h)) + 1);
+    const start = std.sort.partitionPoint(View.Cell, item.cells, first_row, struct {
+        fn before(row: u32, cell: View.Cell) bool {
+            return cell.row < row;
+        }
+    }.before);
+    for (item.cells[start..]) |*cell| {
+        const y = body.y + (@as(f32, @floatFromInt(cell.row)) - 1) * row_h - scroll;
+        if (y > body.y + body.h) break;
+        _ = d.text(r.x + 8 + (@as(f32, @floatFromInt(cell.column)) - 1) * col_w, y + 3, cell.text, theme.text);
     }
     d.setClip(view);
 }
