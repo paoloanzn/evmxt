@@ -32,8 +32,6 @@ pub const Options = struct {
     max_idle: Io.Duration,
     /// The longest a read waits for the node.
     reply_timeout: Io.Duration = .fromSeconds(10),
-    /// Connect at the first send rather than in `init`.
-    lazy: bool = false,
 };
 
 /// What a send or receive fails with. A receive also fails with
@@ -87,8 +85,8 @@ const Connection = struct {
     tls: tls.Client,
 };
 
-/// Read the URL and proxy settings, then connect unless `options.lazy`. A
-/// failed connection is not an error here: the first send tries again.
+/// Read the URL and proxy settings, then connect. A failed connection is
+/// not an error here: the first send tries again.
 pub fn init(
     ws: *WebSocket,
     gpa: std.mem.Allocator,
@@ -129,7 +127,7 @@ pub fn init(
         }
     }
     if (endpoint.secure) ws.ca_bundle.rescan(gpa, io, Io.Clock.real.now(io)) catch {};
-    if (!options.lazy) ws.connect() catch {};
+    ws.connect() catch {};
 }
 
 pub fn deinit(ws: *WebSocket) void {

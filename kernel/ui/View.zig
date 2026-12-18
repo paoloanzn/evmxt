@@ -33,8 +33,6 @@ pub const Kind = enum(u8) {
     toggle,
     select,
     table,
-    book,
-    chart,
     spacer,
     separator,
     /// Its child, once per element of a list slot.
@@ -74,7 +72,7 @@ pub const Node = struct {
     /// input's placeholder, a select's options or a table's column
     /// titles (both separated by `separator`).
     text: Str = .{},
-    /// The slot of the widget's value, a list's elements, or a feed.
+    /// The slot of the widget's value, or a list's elements.
     value: Slot = .none,
     /// The slot that disables a widget, or that a `when` tests.
     flag: Slot = .none,
@@ -149,7 +147,6 @@ fn compileNode(b: *Builder, l: Lua, table: c_int, path: []const u8, message: *Di
     };
     node.value = try slot(b, l, table, switch (kind) {
         .each => "list",
-        .book, .chart => "feed",
         .table => "rows",
         else => "value",
     }, path, message);
@@ -161,15 +158,13 @@ fn compileNode(b: *Builder, l: Lua, table: c_int, path: []const u8, message: *Di
         node.decimals = @intFromFloat(d);
     }
     node.hint = @floatCast(try number(l, table, switch (kind) {
-        .book => "depth",
-        .chart, .table => "height",
+        .table => "height",
         .spacer => "size",
         else => "gap",
     }, path, message) orelse 0);
 
     switch (kind) {
         .button, .input, .toggle, .select => if (node.id.len == 0) return message.fail("{s}: a {t} needs an id", .{ path, kind }),
-        .book, .chart => if (node.value == .none) return message.fail("{s}: a {t} needs a feed slot", .{ path, kind }),
         .each => if (node.value == .none) return message.fail("{s}: each needs a list slot", .{path}),
         .when => if (node.flag == .none) return message.fail("{s}: when needs a cond slot", .{path}),
         else => {},
@@ -259,8 +254,6 @@ pub const Item = struct {
     flag: bool = false,
     /// A select's chosen option, or -1.
     choice: i32 = -1,
-    /// A book's or chart's feed handle, from 1.
-    feed: u32 = 0,
     hint: f32 = 0,
 };
 
@@ -424,13 +417,6 @@ const Writer = struct {
                     while (options.next()) |option| : (i += 1) {
                         if (std.mem.eql(u8, option, chosen)) item.choice = i;
                     }
-                }
-            },
-            .book, .chart => {
-                w.push(n.value, scope);
-                if (l.isTable(-1)) _ = l.rawGetField(-1, "feed");
-                if (l.toInteger(-1)) |handle| {
-                    if (handle > 0 and handle <= std.math.maxInt(u32)) item.feed = @intCast(handle);
                 }
             },
             .table => item.aux = try w.copy(n.text),

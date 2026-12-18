@@ -36,7 +36,6 @@
 const std = @import("std");
 const codec = @import("lua/codec.zig");
 const datastruct = @import("datastruct/main.zig");
-const feed = @import("feed.zig");
 const lua = @import("lua/main.zig");
 const ui = @import("ui/main.zig");
 
@@ -82,9 +81,7 @@ pub const Error = Diagnostic.Error || Scratch.Error;
 ///   deinit(*Machine) void`.
 ///
 /// Optionally, `static_size: usize`, the most Static memory `init` takes
-/// (default 0), and `fn attach(*Machine, *feed.Registry) void`, called
-/// after `init` when the Machine writes feeds (default: it writes none). A
-/// Set's member also declares `name`, a string. The Backend is described in
+/// (default 0). A Set's member also declares `name`, a string. The Backend is described in
 /// kernel/ui/main.zig.
 pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
     comptime checkMachine(Machine);
@@ -111,7 +108,7 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
         /// that are never touched cost nothing.
         const static_size = lane_count * (request_ring_size + result_ring_size + 2 * max_pending * @sizeOf(Results.Item)) +
             (if (@hasDecl(Machine, "static_size")) Machine.static_size else 0) +
-            Ui.static_size + @sizeOf(feed.Registry) + ui.max_windows * @sizeOf(ui.View.Builder) + 64 * 1024;
+            Ui.static_size + ui.max_windows * @sizeOf(ui.View.Builder) + 64 * 1024;
         var static_region: [static_size]u8 align(std.heap.page_size_min) = undefined;
 
         fn Union(comptime Payload: anytype) type {
@@ -175,7 +172,6 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
             /// The program's lane wakes nobody: its thread waits on the channel.
             program_signal: Signal = .{},
             ui: *Ui,
-            feeds: *feed.Registry,
             builders: *[ui.max_windows]ui.View.Builder,
 
             /// Record a failure and stop the run.
@@ -231,15 +227,12 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
             // Everything sized once comes from static memory, before the first Op.
             var static_owner: std.heap.FixedBufferAllocator = .init(&static_region);
             const static: Static = .init(&static_owner);
-            const feeds = &(static.alloc(feed.Registry, 1) catch return staticFull(io))[0];
-            feeds.* = .{};
             var machine: Machine = undefined;
             machine.init(gpa, static, io, environ, config) catch return staticFull(io);
             defer machine.deinit();
-            if (@hasDecl(Machine, "attach")) machine.attach(feeds);
 
             var the_ui: Ui = undefined;
-            the_ui.init(static, io, ui_config, feeds) catch return staticFull(io);
+            the_ui.init(static, io, ui_config) catch return staticFull(io);
             defer the_ui.deinit();
 
             var shared: Shared = .{
@@ -248,7 +241,6 @@ pub fn Runtime(comptime Machine: type, comptime Backend: type) type {
                 .machine = &machine,
                 .lanes = undefined,
                 .ui = &the_ui,
-                .feeds = feeds,
                 .builders = &(static.alloc([ui.max_windows]ui.View.Builder, 1) catch return staticFull(io))[0],
             };
             var items: [lane_count]struct { requests: []Requests.Item, results: []Results.Item } = undefined;
@@ -860,13 +852,6 @@ pub fn Set(comptime machines: anytype) type {
             inline for (members, 0..) |M, i| {
                 errdefer inline for (members[0..i]) |Earlier| @field(set.machines, Earlier.name).deinit();
                 try @field(set.machines, M.name).init(gpa, static, io, environ, @field(config, M.name));
-            }
-        }
-
-        /// Hand the feeds to the members that write them.
-        pub fn attach(set: *SetMachine, feeds: *feed.Registry) void {
-            inline for (members) |M| {
-                if (@hasDecl(M, "attach")) @field(set.machines, M.name).attach(feeds);
             }
         }
 

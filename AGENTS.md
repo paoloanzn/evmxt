@@ -30,5 +30,4 @@
 - Every failure must be a `Diagnostic` (`kernel/Diagnostic.zig`) recorded in the run's `Outcome`, and reported only as `stx: error: <message>`. A new kind of failure must be added there, not handled where it happens.
 - Lua must reach windows only through `lua-lib/ui/`. A window file returns `title`, `update(state, events, fx)` and `view(state)`; `update` must not wait for an Op: it sends one with `fx.send` and gets the result as an event.
 - A view must be compiled once with `lua-lib/ui/view.lua`, so that a frame supplies only values. The kernel must never read a Lua tree per frame.
-- Data too large to pass through Lua each frame, such as order books and candles, must be a feed (`kernel/feed.zig`) that a chain's stream writes and a kernel widget draws.
 - The UI backend must be a comptime parameter of `ui.Thread`. Only `kernel/ui/Sdl.zig` may call SDL, and the black-box tests must run the headless backend.

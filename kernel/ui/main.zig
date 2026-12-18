@@ -8,7 +8,6 @@
 //! main thread because some systems (macOS) take window input there only.
 
 const std = @import("std");
-const feed = @import("../feed.zig");
 
 const Diagnostic = @import("../Diagnostic.zig");
 const Scratch = @import("../Scratch.zig");
@@ -70,8 +69,6 @@ const font_scratch_size = 512 * 1024;
 /// - `fn scale(*Backend) f32`: physical pixels per logical one, read
 ///   before the first window opens (default 1);
 /// - `fn deinit(*Backend) void`;
-/// - `fn attach(*Backend, *feed.Registry) void`, called after `init`, for a
-///   Backend that reads feeds itself, as Headless prints them;
 /// - `static_size: usize`, the most Static `init` takes (default 0).
 pub fn Thread(comptime Backend: type) type {
     comptime checkBackend(Backend);
@@ -84,9 +81,6 @@ pub fn Thread(comptime Backend: type) type {
         font_scratch: []u8,
         font_ready: bool = false,
         draw: DrawList,
-        feeds: *feed.Registry,
-        book: *feed.Book,
-        series: *feed.Series,
         input: *Input,
         /// Wakes this thread: a window was requested or finished, the
         /// program ended, or the run stopped.
@@ -98,10 +92,10 @@ pub fn Thread(comptime Backend: type) type {
 
         pub const static_size = @sizeOf([max_windows]Window) + @sizeOf(Font) + font_scratch_size +
             max_vertices * (@sizeOf(DrawList.Vertex) + 6 * @sizeOf(u32) / 4) + max_commands * @sizeOf(DrawList.Command) +
-            @sizeOf(feed.Book) + @sizeOf(feed.Series) + @sizeOf(Input) + 4096 +
+            @sizeOf(Input) + 4096 +
             if (@hasDecl(Backend, "static_size")) Backend.static_size else 0;
 
-        pub fn init(t: *Self, static: Static, io: std.Io, config: Config, feeds: *feed.Registry) Static.Error!void {
+        pub fn init(t: *Self, static: Static, io: std.Io, config: Config) Static.Error!void {
             const windows = try static.alloc([max_windows]Window, 1);
             for (&windows[0]) |*w| w.* = .{};
             const font = try static.alloc(Font, 1);
@@ -117,13 +111,9 @@ pub fn Thread(comptime Backend: type) type {
                     try static.alloc(DrawList.Command, max_commands),
                     &font[0],
                 ),
-                .feeds = feeds,
-                .book = &(try static.alloc(feed.Book, 1))[0],
-                .series = &(try static.alloc(feed.Series, 1))[0],
                 .input = &(try static.alloc(Input, 1))[0],
             };
             try t.backend.init(static, io, config);
-            if (@hasDecl(Backend, "attach")) t.backend.attach(feeds);
         }
 
         pub fn deinit(t: *Self) void {
@@ -244,7 +234,7 @@ pub fn Thread(comptime Backend: type) type {
 
         /// Hand each window its input, then draw the ones that changed.
         fn frame(t: *Self) void {
-            const ctx: Window.Context = .{ .io = t.io, .font = t.font, .feeds = t.feeds, .book = t.book, .series = t.series };
+            const ctx: Window.Context = .{ .io = t.io, .font = t.font };
             var mine: [Input.max_events]Input.Event = undefined;
             for (t.windows, 0..) |*w, i| {
                 const surface = t.surfaces[i] orelse continue;
@@ -299,7 +289,6 @@ fn checkBackend(comptime T: type) void {
     expectFn(T, "present", fn (*T, T.Surface, *const DrawList, *const View.Frame) void, true);
     expectFn(T, "scale", fn (*T) f32, false);
     expectFn(T, "deinit", fn (*T) void, false);
-    expectFn(T, "attach", fn (*T, *feed.Registry) void, false);
 }
 
 fn expectFn(comptime T: type, comptime decl: []const u8, comptime F: type, comptime required: bool) void {
@@ -320,5 +309,4 @@ test {
     _ = View;
     _ = Window;
     _ = Thread(Headless);
-    _ = @import("../feed.zig");
 }

@@ -9,7 +9,6 @@
 
 const std = @import("std");
 const lua = @import("../lua/main.zig");
-const feed = @import("../feed.zig");
 
 const Diagnostic = @import("../Diagnostic.zig");
 const DrawList = @import("DrawList.zig");
@@ -193,10 +192,8 @@ pub const Widgets = struct {
     /// The scroll offsets of tables, by key.
     table_keys: [8]u64 = @splat(0),
     table_scroll: [8]f32 = @splat(0),
-    /// Needs drawing: a new Frame, input, a resize or a feed change.
+    /// Needs drawing: a new Frame, input or a resize.
     dirty: bool = true,
-    /// The versions of the feeds last drawn, summed.
-    feed_versions: u64 = 0,
     sizes: [View.FrameBuffer.max_items][2]f32 = undefined,
     rects: [View.FrameBuffer.max_items]Rect = undefined,
 
@@ -217,10 +214,6 @@ pub const Widgets = struct {
 pub const Context = struct {
     io: std.Io,
     font: *const Font,
-    feeds: *feed.Registry,
-    /// Copies of a feed, so that drawing does not hold its lock.
-    book: *feed.Book,
-    series: *feed.Series,
 };
 
 const theme = struct {
@@ -255,16 +248,6 @@ pub fn frame(w: *Window, ctx: Context, events: []const Input.Event, d: *DrawList
     const f = w.latest();
     if (f.items.len == 0) return false;
 
-    // Feeds redraw the window when they change.
-    var versions: u64 = 0;
-    for (f.items) |*item| if (item.feed != 0) {
-        if (ctx.feeds.get(item.feed)) |fd| versions +%= fd.version.load(.acquire);
-    };
-    if (versions != g.feed_versions) {
-        g.feed_versions = versions;
-        g.dirty = true;
-    }
-
     w.layout(f, ctx.font);
     for (events) |*input| w.handle(ctx, f, input);
     if (!g.dirty) return false;
@@ -284,7 +267,7 @@ fn layout(w: *Window, f: *const View.Frame, font: *const Font) void {
 
 fn isFlexible(item: *const View.Item) bool {
     return switch (item.kind) {
-        .input, .table, .book, .chart, .column, .row => true,
+        .input, .table, .column, .row => true,
         .spacer => item.hint == 0,
         else => false,
     };
@@ -325,18 +308,12 @@ fn measure(g: *Widgets, f: *const View.Frame, font: *const Font, i: usize) [2]f3
             while (child < i + item.size) : (child += 1) rows = @max(rows, @as(f32, @floatFromInt(f.items[child].index)));
             break :size .{ 200, if (item.hint > 0) item.hint else row_h * (rows + 1) };
         },
-        .book => .{ 240, row_h * (2 * bookDepth(item) + 2) },
-        .chart => .{ 260, if (item.hint > 0) item.hint else 240 },
         .spacer => .{ item.hint, item.hint },
         .separator => .{ 1, 1 },
         .cell, .each, .when => .{ 0, 0 },
     };
     g.sizes[i] = size;
     return size;
-}
-
-fn bookDepth(item: *const View.Item) f32 {
-    return if (item.hint > 0) @round(item.hint) else 10;
 }
 
 fn place(g: *Widgets, f: *const View.Frame, i: usize, r: Rect) void {
@@ -622,8 +599,6 @@ fn draw(w: *Window, ctx: Context, f: *const View.Frame, d: *DrawList) void {
                 d.outline(r, 1, theme.border);
             },
             .table => drawTable(g, f, i, d, font, view),
-            .book => drawBook(ctx, item, r, d),
-            .chart => drawChart(ctx, item, r, d),
         }
         // A table draws its own cells.
         i += if (item.kind == .table) item.size else 1;
@@ -660,148 +635,6 @@ fn drawTable(g: *Widgets, f: *const View.Frame, i: usize, d: *DrawList, font: *c
         _ = d.text(r.x + 8 + (cell.hint - 1) * col_w, y + 3, f.text(cell.text), theme.text);
     }
     d.setClip(view);
-}
-
-fn decimalsFor(price: f64) usize {
-    if (price >= 10000) return 0;
-    if (price >= 100) return 2;
-    if (price >= 1) return 4;
-    return 6;
-}
-
-/// Enough decimals to tell a book's neighbouring levels apart, from the
-/// smallest gap between them, such as 1 for levels 0.5 apart.
-fn bookDecimals(bids: []const feed.Level, asks: []const feed.Level) usize {
-    var gap = std.math.inf(f64);
-    for ([_][]const feed.Level{ bids, asks }) |side| {
-        if (side.len < 2) continue;
-        for (1..@min(side.len, 32)) |i| {
-            const step = @abs(side[i].price - side[i - 1].price);
-            if (step > 0) gap = @min(gap, step);
-        }
-    }
-    if (std.math.isInf(gap)) return decimalsFor(if (bids.len > 0) bids[0].price else asks[0].price);
-    var decimals: usize = 0;
-    var scaled = gap;
-    while (decimals < 8 and @abs(scaled - @round(scaled)) > 1e-6 * @max(1, scaled)) : (decimals += 1) scaled *= 10;
-    return decimals;
-}
-
-fn drawBook(ctx: Context, item: *const View.Item, r: Rect, d: *DrawList) void {
-    const font = ctx.font;
-    const row_h = rowHeight(font);
-    d.fill(r, theme.panel);
-    const book = ctx.book;
-    const ok = if (ctx.feeds.get(item.feed)) |fd| fd.readBook(ctx.io, book) else false;
-    if (!ok or book.bid_count + book.ask_count == 0) {
-        _ = d.text(r.x + 8, r.y + 4, "waiting for the book...", theme.dim);
-        return;
-    }
-    const depth: u32 = @intFromFloat(bookDepth(item));
-    const asks = book.askLevels()[0..@min(depth, book.ask_count)];
-    const bids = book.bidLevels()[0..@min(depth, book.bid_count)];
-    var largest: f64 = 0;
-    for (asks) |l| largest = @max(largest, l.size);
-    for (bids) |l| largest = @max(largest, l.size);
-    const decimals = bookDecimals(bids, asks);
-    const right = r.x + r.w - 8;
-    _ = d.text(r.x + 8, r.y + 3, "Price", theme.dim);
-    d.textRight(right, r.y + 3, "Size", theme.dim);
-    var buffer: [64]u8 = undefined;
-    // Asks, worst at the top, so the best two prices meet in the middle.
-    for (asks, 0..) |level, n| {
-        const y = r.y + row_h * @as(f32, @floatFromInt(asks.len - n));
-        bookRow(d, font, r, y, level, largest, decimals, theme.red, &buffer);
-    }
-    const mid_y = r.y + row_h * @as(f32, @floatFromInt(asks.len + 1));
-    if (bids.len > 0 and asks.len > 0) {
-        const spread = asks[0].price - bids[0].price;
-        const line = std.fmt.bufPrint(&buffer, "spread {d:.[1]}", .{ spread, decimals }) catch "";
-        _ = d.text(r.x + 8, mid_y + 3, line, theme.dim);
-    }
-    for (bids, 0..) |level, n| {
-        const y = mid_y + row_h * @as(f32, @floatFromInt(n + 1));
-        bookRow(d, font, r, y, level, largest, decimals, theme.green, &buffer);
-    }
-}
-
-fn bookRow(d: *DrawList, font: *const Font, r: Rect, y: f32, level: feed.Level, largest: f64, decimals: usize, color: DrawList.Color, buffer: []u8) void {
-    const row_h = rowHeight(font);
-    const share: f32 = if (largest > 0) @floatCast(level.size / largest) else 0;
-    var bar = color;
-    bar.a = 0.18;
-    d.fill(.{ .x = r.x + r.w * (1 - share), .y = y, .w = r.w * share, .h = row_h - 1 }, bar);
-    _ = d.text(r.x + 8, y + 3, std.fmt.bufPrint(buffer, "{d:.[1]}", .{ level.price, decimals }) catch "", color);
-    d.textRight(r.x + r.w - 8, y + 3, std.fmt.bufPrint(buffer, "{d:.4}", .{level.size}) catch "", theme.text);
-}
-
-fn drawChart(ctx: Context, item: *const View.Item, r: Rect, d: *DrawList) void {
-    d.fill(r, theme.panel);
-    const series = ctx.series;
-    const ok = if (ctx.feeds.get(item.feed)) |fd| fd.readSeries(ctx.io, series) else false;
-    if (!ok or series.count == 0) {
-        _ = d.text(r.x + 8, r.y + 4, "waiting for candles...", theme.dim);
-        return;
-    }
-    const axis_w: f32 = 72;
-    const plot: Rect = .{ .x = r.x + 4, .y = r.y + 8, .w = r.w - axis_w - 8, .h = r.h - 16 };
-    // One column per candle, at most one per 6 pixels; when there are more
-    // candles than columns, each column merges the candles it covers.
-    const columns: u32 = @max(1, @as(u32, @intFromFloat(plot.w / 6)));
-    const shown: u32 = @min(series.count, columns * 8);
-    const first = series.count - shown;
-    const per_column: u32 = @max(1, (shown + columns - 1) / columns);
-    const used: u32 = (shown + per_column - 1) / per_column;
-    var low = std.math.inf(f64);
-    var high = -std.math.inf(f64);
-    for (first..series.count) |n| {
-        const candle = series.at(@intCast(n));
-        low = @min(low, candle.low);
-        high = @max(high, candle.high);
-    }
-    if (!(high > low)) high = low + 1;
-    const scale = plot.h / @as(f32, @floatCast(high - low));
-    const y = struct {
-        fn of(plot_: Rect, high_: f64, scale_: f32, price: f64) f32 {
-            return plot_.y + @as(f32, @floatCast(high_ - price)) * scale_;
-        }
-    }.of;
-    const decimals = decimalsFor(high);
-    var buffer: [64]u8 = undefined;
-    const last = series.at(series.count - 1).close;
-    const last_y = y(plot, high, scale, last);
-    for (0..5) |n| {
-        const price = low + (high - low) * @as(f64, @floatFromInt(n)) / 4;
-        const line_y = y(plot, high, scale, price);
-        d.fill(.{ .x = plot.x, .y = line_y, .w = plot.w, .h = 1 }, theme.border);
-        // The last price's tag covers the labels next to it.
-        if (@abs(line_y - last_y) < ctx.font.line_height) continue;
-        _ = d.text(plot.x + plot.w + 8, line_y - ctx.font.line_height / 2, std.fmt.bufPrint(&buffer, "{d:.[1]}", .{ price, decimals }) catch "", theme.dim);
-    }
-    const slot_w = plot.w / @as(f32, @floatFromInt(columns));
-    const start_col = columns - used;
-    var col: u32 = 0;
-    while (col < used) : (col += 1) {
-        const from = first + col * per_column;
-        const to = @min(series.count, from + per_column);
-        const open = series.at(@intCast(from)).open;
-        const close = series.at(@intCast(to - 1)).close;
-        var c_low = std.math.inf(f64);
-        var c_high = -std.math.inf(f64);
-        for (from..to) |n| {
-            c_low = @min(c_low, series.at(@intCast(n)).low);
-            c_high = @max(c_high, series.at(@intCast(n)).high);
-        }
-        const x = plot.x + @as(f32, @floatFromInt(start_col + col)) * slot_w;
-        const color = if (close >= open) theme.green else theme.red;
-        const body_top = y(plot, high, scale, @max(open, close));
-        const body_bottom = y(plot, high, scale, @min(open, close));
-        d.fill(.{ .x = x + slot_w / 2 - 0.5, .y = y(plot, high, scale, c_high), .w = 1, .h = y(plot, high, scale, c_low) - y(plot, high, scale, c_high) }, color);
-        d.fill(.{ .x = x + 1, .y = body_top, .w = @max(1, slot_w - 2), .h = @max(1, body_bottom - body_top) }, color);
-    }
-    d.fill(.{ .x = plot.x, .y = last_y, .w = plot.w, .h = 1 }, theme.accent);
-    d.fill(.{ .x = plot.x + plot.w + 4, .y = last_y - 9, .w = axis_w - 4, .h = 18 }, theme.accent);
-    _ = d.text(plot.x + plot.w + 8, last_y - ctx.font.line_height / 2, std.fmt.bufPrint(&buffer, "{d:.[1]}", .{ last, decimals }) catch "", theme.text);
 }
 
 // Props: the plain values one thread hands a window it opens, copied out
@@ -907,11 +740,11 @@ test "Window: props survive the trip between two Lua states" {
     defer std.testing.allocator.destroy(w);
     w.* = .{};
     var message: Diagnostic = .{};
-    try std.testing.expect(a.loadString("return { coin = 'BTC', size = 0.5, levels = { 1, 2 }, live = true, feed = { feed = 3 } }") and a.pcall(0, 1));
+    try std.testing.expect(a.loadString("return { coin = 'BTC', size = 0.5, levels = { 1, 2 }, live = true, nested = { n = 3 } }") and a.pcall(0, 1));
     try w.writeProps(a, -1, &message);
     w.pushProps(b);
     b.setGlobal("p");
-    try std.testing.expect(b.loadString("assert(p.coin == 'BTC' and p.size == 0.5 and p.levels[2] == 2 and p.live and p.feed.feed == 3)") and b.pcall(0, 0));
+    try std.testing.expect(b.loadString("assert(p.coin == 'BTC' and p.size == 0.5 and p.levels[2] == 2 and p.live and p.nested.n == 3)") and b.pcall(0, 0));
 
     try std.testing.expect(a.loadString("return { f = print }") and a.pcall(0, 1));
     try std.testing.expectError(error.Failed, w.writeProps(a, -1, &message));
@@ -929,13 +762,4 @@ test "Window: a published Frame reaches the UI thread once" {
     w.publish();
     w.publish();
     try std.testing.expectEqual(3, w.latest().serial);
-}
-
-test "bookDecimals: enough to tell neighbouring levels apart" {
-    const half: []const feed.Level = &.{ .{ .price = 30000.5, .size = 1 }, .{ .price = 30000, .size = 1 } };
-    try std.testing.expectEqual(1, bookDecimals(half, &.{}));
-    const quarter: []const feed.Level = &.{ .{ .price = 2.25, .size = 1 }, .{ .price = 2.5, .size = 1 } };
-    try std.testing.expectEqual(2, bookDecimals(&.{}, quarter));
-    const whole: []const feed.Level = &.{ .{ .price = 101, .size = 1 }, .{ .price = 100, .size = 1 } };
-    try std.testing.expectEqual(0, bookDecimals(whole, &.{}));
 }

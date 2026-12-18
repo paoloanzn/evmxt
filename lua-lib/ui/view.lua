@@ -34,8 +34,6 @@
     toggle            id, label, value = "slot"; disabled = "slot"
     select            id, options, value = "slot" (the chosen option)
     table             columns, rows = "slot" (a list of lists); height
-    book              feed = "slot" (a feed from hyperliquid.subscribe); depth
-    chart             feed = "slot"; height
     spacer            size
     separator
     each(slot, node)  node once per item of the list in slot
@@ -62,8 +60,6 @@ M.input = widget("input")
 M.toggle = widget("toggle")
 M.select = widget("select")
 M.table = widget("table")
-M.book = widget("book")
-M.chart = widget("chart")
 M.spacer = widget("spacer")
 M.separator = widget("separator")
 

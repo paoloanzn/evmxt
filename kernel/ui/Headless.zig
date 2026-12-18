@@ -24,17 +24,11 @@ const Font = @import("Font.zig");
 const Input = @import("Input.zig");
 const Static = @import("../Static.zig");
 const View = @import("View.zig");
-const feed = @import("../feed.zig");
 const ui = @import("main.zig");
 
 const Headless = @This();
 
 io: std.Io,
-/// Feeds, to print the books and charts on screen.
-feeds: ?*feed.Registry = null,
-/// The sum of the on-screen feeds' versions, and when it last changed.
-feed_versions: u64 = 0,
-feeds_changed: std.Io.Timestamp = .zero,
 config: Config,
 script: []u8,
 script_len: usize = 0,
@@ -104,15 +98,8 @@ pub fn present(h: *Headless, surface: u32, _: *const DrawList, frame: *const Vie
     h.windows[surface].frame = frame;
 }
 
-pub fn attach(h: *Headless, feeds: *feed.Registry) void {
-    h.feeds = feeds;
-}
-
-/// How long the feeds on screen must stay unchanged before a frame prints.
-const feeds_quiet: std.Io.Duration = .fromMilliseconds(100);
-
 pub fn poll(h: *Headless, input: *Input, wait: ui.Wait) void {
-    if (!wait.idle or !h.feedsSettled()) {
+    if (!wait.idle) {
         h.io.sleep(.fromMilliseconds(1), .awake) catch {};
         return;
     }
@@ -121,7 +108,7 @@ pub fn poll(h: *Headless, input: *Input, wait: ui.Wait) void {
         if (!s.open or frame.serial == s.printed) continue;
         s.printed = frame.serial;
         var page: std.Io.Writer = .fixed(h.page);
-        h.printTree(&page, s, frame);
+        printTree(&page, s, frame);
         const tree = page.buffered();
         const hash = std.hash.Wyhash.hash(0, tree);
         if (hash == s.hash) continue;
@@ -226,56 +213,7 @@ fn hasWidget(s: *const Shown, id: []const u8, index: u32) bool {
     return false;
 }
 
-/// Whether every feed on screen has data and has stopped changing, so that
-/// what prints does not depend on when a feed's messages arrive.
-fn feedsSettled(h: *Headless) bool {
-    const feeds = h.feeds orelse return true;
-    var sum: u64 = 0;
-    for (&h.windows) |*s| {
-        const frame = s.frame orelse continue;
-        if (!s.open) continue;
-        for (frame.items) |*item| {
-            if (item.kind != .book and item.kind != .chart) continue;
-            const f = feeds.get(item.feed) orelse continue;
-            const version = f.version.load(.acquire);
-            if (version == 0) return false;
-            sum +%= version;
-        }
-    }
-    const now = std.Io.Clock.awake.now(h.io);
-    if (sum != h.feed_versions) {
-        h.feed_versions = sum;
-        h.feeds_changed = now;
-        return false;
-    }
-    return h.feeds_changed.durationTo(now).nanoseconds >= feeds_quiet.nanoseconds;
-}
-
-/// A feed's data in one line: a book's best levels, a series' last candle.
-fn printFeed(h: *Headless, w: *std.Io.Writer, handle: u32) void {
-    const f = (h.feeds orelse return).get(handle) orelse return;
-    f.lock.lockUncancelable(h.io);
-    defer f.lock.unlock(h.io);
-    switch (f.kind) {
-        .book => {
-            const b = &f.data.book;
-            w.print(": {d} bids", .{b.bid_count}) catch return;
-            if (b.bid_count != 0) w.print(" from {d} x {d}", .{ b.bids[0].price, b.bids[0].size }) catch return;
-            w.print(", {d} asks", .{b.ask_count}) catch return;
-            if (b.ask_count != 0) w.print(" from {d} x {d}", .{ b.asks[0].price, b.asks[0].size }) catch return;
-        },
-        .series => {
-            const series = &f.data.series;
-            w.print(": {d} candles", .{series.count}) catch return;
-            if (series.count == 0) return;
-            const first = series.at(0);
-            const last = series.at(series.count - 1);
-            w.print(" from {d}, last {d} closed at {d}", .{ first.time, last.time, last.close }) catch return;
-        },
-    }
-}
-
-fn printTree(h: *Headless, w: *std.Io.Writer, s: *const Shown, frame: *const View.Frame) void {
+fn printTree(w: *std.Io.Writer, s: *const Shown, frame: *const View.Frame) void {
     w.print("[{s}]\n", .{s.title[0..s.title_len]}) catch return;
     var ends: [64]usize = undefined;
     var depth: usize = 0;
@@ -310,10 +248,6 @@ fn printTree(h: *Headless, w: *std.Io.Writer, s: *const Shown, frame: *const Vie
             .table => {
                 var titles = std.mem.splitScalar(u8, frame.text(item.aux), View.separator);
                 while (titles.next()) |title| w.print(" {s}", .{title}) catch return;
-            },
-            .book, .chart => {
-                w.print(" feed {d}", .{item.feed}) catch return;
-                h.printFeed(w, item.feed);
             },
             else => {},
         }
