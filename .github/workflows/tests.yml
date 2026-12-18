@@ -58,11 +58,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install system packages
-        # The wallet extension links libsecret for the Linux keychain. SDL
-        # builds against the X11 headers; it loads X11 itself at run time.
+        # The keychain extension links libsecret for the Linux keychain. SDL
+        # builds against the X11 and OpenGL (GLX) headers; it loads X11 and
+        # OpenGL itself at run time.
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev libx11-dev libxext-dev
+          sudo apt-get install -y libsecret-1-dev libx11-dev libxext-dev libgl-dev
 
       - name: Install Zig
         run: |
