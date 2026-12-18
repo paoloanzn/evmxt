@@ -31,5 +31,5 @@
 - Every failure must be a `Diagnostic` (`kernel/Diagnostic.zig`) recorded in the run's `Outcome`, and reported only as `stx: error: <message>`. A new kind of failure must be added there, not handled where it happens.
 - Lua must reach windows only through `lua-lib/ui/`. A window file returns `title`, `update(state, events, fx)` and `view(state)`; `update` must not wait for an Op: it sends one with `fx.send` and gets the result as an event.
 - Every Lua state must be made at startup: each window slot has one, and each window file runs in it with its own globals.
-- A view must be compiled once with `lua-lib/ui/view.lua`, through the `view` extension, so that a frame supplies only values. The kernel must never read a Lua tree per frame.
+- A view must be compiled once: `lua-lib/ui/compiler.lua` flattens the widget tree into nodes, and the `view` extension packs them, so that a frame supplies only values. The kernel must never read a Lua tree per frame.
 - The UI backend must be a comptime parameter of `ui.Thread`. Only `kernel/ui/Sdl.zig` may call SDL, and the black-box tests must run the headless backend.

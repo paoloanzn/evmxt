@@ -506,3 +506,17 @@ expect_process 'T7.11: a window does not see the globals of the window before it
   text "nil"
 STDOUT
 STDERR
+
+cat > ui/deep.lua <<'LUA'
+local v = require("lua-lib.ui.view")
+v.compile(v.column { v.row { v.text("ok"), v.number { value = "x", decimals = 30 } } })
+LUA
+cat > program.lua <<'LUA'
+return { main = function() require("lua-lib.ui.window").open("ui/deep.lua") end }
+LUA
+: > ui.script
+expect_process 'T7.12: a compile error names a nested widget by its path' 1 \
+    ruby "$MOCK_RPC" no-rpc.jsonl "$APP" <<'STDOUT' 3<<'STDERR'
+STDOUT
+stx: error: ui/deep.lua:2: view[1][2].decimals must be an integer from 0 to 18
+STDERR

@@ -7,10 +7,11 @@
     with the view each frame, such as `value = "mid"`. Inside `each`, a slot
     may be a number: the field of the current list item.
 
-    compile walks the tree once, when the window file loads, and the kernel
-    keeps it as a flat list of widgets. Each frame, `view(state)` returns
-    the compiled view called with its values, and the kernel lays it out
-    and draws it without reading the tree again.
+    compile runs once, when the window file loads: compiler.lua flattens
+    the tree into a list of nodes, and the `view` extension packs them for
+    the kernel. Each frame, `view(state)` returns the compiled view called
+    with its values, and the kernel lays it out and draws it without
+    reading the tree again.
 
     Usage: build a view once, then fill it from the state each frame:
     local v = require("lua-lib.ui.view")
@@ -79,6 +80,7 @@ function M.when(slot, node)
     return { kind = "when", cond = slot, node }
 end
 
+local compiler = require("lua-lib.ui.compiler")
 local native = assert(package.loadlib(
     assert(debug.getinfo(1, "S").source:match("^@(.*/)")) .. "../extensions/extensions.so",
     "luaopen_view_native"))()
@@ -86,8 +88,10 @@ local native = assert(package.loadlib(
 -- Compile a view once; call the result with the values for a frame. An
 -- error names the widget, at the line that compiled the view.
 function M.compile(tree)
-    local ok, compiled = pcall(native.compile, tree)
-    if not ok then error(compiled, 2) end
+    local ok, nodes = pcall(compiler.compile, tree)
+    if not ok then error(nodes, 2) end
+    local packed, compiled = pcall(native.pack, nodes)
+    if not packed then error(compiled, 2) end
     return function(values)
         if type(values) ~= "table" then error("a view takes a table of values", 2) end
         return compiled, values

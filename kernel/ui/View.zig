@@ -1,15 +1,16 @@
-//! A window's view, compiled once from a tree of plain Lua tables and then
-//! filled with values on every update, as `Call.compile` fixes a call's
-//! layout once and each call supplies only values.
+//! A window's view, compiled once and then filled with values on every
+//! update, as `Call.compile` fixes a call's layout once and each call
+//! supplies only values.
 //!
-//! `compile` reads the tree (see lua-lib/ui/view.lua) into flat `Node`s:
-//! each widget's kind, its literal text and the slots its values come
-//! from. A slot is a key of the values table: a name, or a position inside
-//! an `each` element. `apply` reads only those slots and writes a `Frame`:
-//! the widgets to draw, with every text resolved and every `each` and
-//! `when` expanded. The UI thread draws Frames; it never reads Lua.
+//! lua-lib/ui/compiler.lua flattens a tree of widgets into a list of
+//! nodes. `pack` turns that list into `Node`s: each widget's kind, its
+//! fixed text and the slots its values come from. A slot is a key of the
+//! values table: a name, or a position inside an `each` element. `apply`
+//! reads only those slots and writes a `Frame`: the widgets to draw, with
+//! every text resolved and every `each` and `when` expanded. The UI thread
+//! draws Frames; it never reads Lua.
 //!
-//! lua-lib/extensions/view.zig compiles a view into a Lua userdata: a
+//! lua-lib/extensions/view.zig packs a view into a Lua userdata: a
 //! `Header`, the nodes, then their text. Its user value is the list of
 //! slot names, as Lua strings, so that `apply` looks a name up without
 //! hashing it again.
@@ -101,23 +102,16 @@ pub const Header = extern struct {
     pool_len: u32,
 };
 
-/// The most nodes and literal bytes one view compiles to.
+/// The most nodes and literal bytes of one view.
 pub const max_nodes = 1024;
 pub const max_pool = 16 * 1024;
 
-/// What `compile` writes into before the result is copied into Lua.
+/// What `pack` writes into before the result is copied into Lua.
 pub const Builder = struct {
     nodes: [max_nodes]Node = undefined,
     count: u32 = 0,
     pool: [max_pool]u8 = undefined,
     pool_len: u32 = 0,
-
-    fn add(b: *Builder, node: Node) ?u32 {
-        if (b.count == max_nodes) return null;
-        b.nodes[b.count] = node;
-        b.count += 1;
-        return b.count - 1;
-    }
 
     fn intern(b: *Builder, bytes: []const u8) ?Str {
         if (bytes.len > max_pool - b.pool_len) return null;
@@ -128,111 +122,91 @@ pub const Builder = struct {
     }
 };
 
-/// Compile the tree at `tree` into `b`, adding each slot name to the
-/// table at `keys` (`keys[i] = name` and `keys[name] = i`). A failure
-/// names the node's path.
-pub fn compile(b: *Builder, l: Lua, tree: c_int, keys: c_int, message: *Diagnostic) Error!View {
+/// Pack the flat nodes at `nodes`, made by lua-lib/ui/compiler.lua, into
+/// `b`, adding each slot name to the table at `keys` (`keys[i] = name`
+/// and `keys[name] = i`). It checks only what `apply` needs to read them
+/// safely: known kinds, subtrees that nest, and the types of the fields.
+/// The compiler checks what makes a view sensible.
+pub fn pack(b: *Builder, l: Lua, nodes: c_int, keys: c_int, message: *Diagnostic) Error!View {
     b.count = 0;
     b.pool_len = 0;
-    try compileNode(b, l, l.absIndex(tree), l.absIndex(keys), "view", message);
-    return .{ .nodes = b.nodes[0..b.count], .pool = b.pool[0..b.pool_len] };
-}
-
-fn compileNode(b: *Builder, l: Lua, table: c_int, keys: c_int, path: []const u8, message: *Diagnostic) Error!void {
-    if (!l.checkStack(4)) return message.fail("{s}: the view is nested too deeply", .{path});
-    if (!l.isTable(table)) return message.fail("{s} must be a table made by lua-lib.ui.view", .{path});
-    _ = l.rawGetField(table, "kind");
-    const kind_name = l.stringAt(-1) orelse "";
-    const kind = std.meta.stringToEnum(Kind, kind_name) orelse {
-        l.pop(1);
-        return message.fail("{s} has no widget kind", .{path});
-    };
-    l.pop(1);
-
-    var node: Node = .{ .kind = kind };
-    node.id = try literal(b, l, table, "id", path, message);
-    node.text = switch (kind) {
-        .text => try literal(b, l, table, "text", path, message),
-        .button, .toggle => try literal(b, l, table, "label", path, message),
-        .input => try literal(b, l, table, "placeholder", path, message),
-        .select => try list(b, l, table, "options", path, message),
-        .table => try list(b, l, table, "columns", path, message),
-        else => .{},
-    };
-    node.value = try slot(l, table, keys, switch (kind) {
-        .each => "list",
-        .table => "rows",
-        else => "value",
-    }, path, message);
-    node.flag = try slot(l, table, keys, if (kind == .when) "cond" else "disabled", path, message);
-    node.prefix = try literal(b, l, table, "prefix", path, message);
-    node.suffix = try literal(b, l, table, "suffix", path, message);
-    if (try number(l, table, "decimals", path, message)) |d| {
-        if (d < 0 or d > 18) return message.fail("{s}.decimals must be from 0 to 18", .{path});
-        node.decimals = @intFromFloat(d);
-    }
-    node.hint = @floatCast(try number(l, table, switch (kind) {
-        .table => "height",
-        .spacer => "size",
-        else => "gap",
-    }, path, message) orelse 0);
-
-    switch (kind) {
-        .button, .input, .toggle, .select => if (node.id.len == 0) return message.fail("{s}: a {t} needs an id", .{ path, kind }),
-        .each => if (node.value.from == .none) return message.fail("{s}: each needs a list slot", .{path}),
-        .when => if (node.flag.from == .none) return message.fail("{s}: when needs a cond slot", .{path}),
-        else => {},
-    }
-
-    const at = b.add(node) orelse return message.fail("the view has more than {d} widgets", .{max_nodes});
-    const count = l.rawLen(table);
-    switch (kind) {
-        .column, .row, .each, .when => {},
-        else => if (count != 0) return message.fail("{s}: a {t} has no children", .{ path, kind }),
-    }
-    if ((kind == .each or kind == .when) and count != 1) return message.fail("{s}: {t} takes exactly one child", .{ path, kind });
-    var buffer: [256]u8 = undefined;
+    const list = l.absIndex(nodes);
+    const keys_at = l.absIndex(keys);
+    if (!l.isTable(list)) return message.fail("a view must be a list of nodes made by lua-lib.ui.compiler", .{});
+    const count = l.rawLen(list);
+    if (count > max_nodes) return message.fail("the view has more than {d} widgets", .{max_nodes});
+    if (!l.checkStack(4)) return message.fail("Lua stack overflow", .{});
     for (1..count + 1) |i| {
-        _ = l.rawGetIndex(table, @intCast(i));
-        const child_path = std.fmt.bufPrint(&buffer, "{s}[{d}]", .{ path, i }) catch path;
-        try compileNode(b, l, l.getTop(), keys, child_path, message);
-        l.pop(1);
-    }
-    b.nodes[at].size = b.count - at;
-}
-
-fn literal(b: *Builder, l: Lua, table: c_int, field: [:0]const u8, path: []const u8, message: *Diagnostic) Error!Str {
-    defer l.pop(1);
-    return switch (l.rawGetField(table, field)) {
-        .nil => .{},
-        .string => b.intern(l.stringAt(-1).?) orelse message.fail("the view's text is longer than {d} bytes", .{max_pool}),
-        else => message.fail("{s}.{s} must be a string", .{ path, field }),
-    };
-}
-
-/// A list of strings, joined with `separator`.
-fn list(b: *Builder, l: Lua, table: c_int, field: [:0]const u8, path: []const u8, message: *Diagnostic) Error!Str {
-    defer l.pop(1);
-    if (l.rawGetField(table, field) == .nil) return .{};
-    if (!l.isTable(-1)) return message.fail("{s}.{s} must be a list of strings", .{ path, field });
-    const start = b.pool_len;
-    const count = l.rawLen(-1);
-    for (1..count + 1) |i| {
+        _ = l.rawGetIndex(list, @intCast(i));
         defer l.pop(1);
-        _ = l.rawGetIndex(-1, @intCast(i));
-        const item = l.stringAt(-1) orelse return message.fail("{s}.{s} must be a list of strings", .{ path, field });
-        if (i > 1) _ = b.intern(&.{separator}) orelse return message.fail("the view's text is longer than {d} bytes", .{max_pool});
-        _ = b.intern(item) orelse return message.fail("the view's text is longer than {d} bytes", .{max_pool});
+        const at = l.getTop();
+        if (!l.isTable(at)) return message.fail("node {d} must be a table", .{i});
+        var node: Node = .{ .kind = undefined };
+        _ = l.rawGetField(at, "kind");
+        node.kind = std.meta.stringToEnum(Kind, l.stringAt(-1) orelse "") orelse {
+            l.pop(1);
+            return message.fail("node {d} has no widget kind", .{i});
+        };
+        l.pop(1);
+        _ = l.rawGetField(at, "size");
+        const size = l.toInteger(-1) orelse 0;
+        l.pop(1);
+        if (size < 1 or size > count - i + 1) return message.fail("node {d}: size must count its subtree", .{i});
+        node.size = @intCast(size);
+        node.id = try texts(b, l, at, "id", i, message);
+        node.text = try texts(b, l, at, "text", i, message);
+        node.value = try slot(l, at, keys_at, "value", i, message);
+        node.flag = try slot(l, at, keys_at, "flag", i, message);
+        node.prefix = try texts(b, l, at, "prefix", i, message);
+        node.suffix = try texts(b, l, at, "suffix", i, message);
+        if (try number(l, at, "decimals", i, message)) |d| {
+            if (d != @floor(d) or d < 0 or d > 18) return message.fail("node {d}: decimals must be an integer from 0 to 18", .{i});
+            node.decimals = @intFromFloat(d);
+        }
+        node.hint = @floatCast(try number(l, at, "hint", i, message) orelse 0);
+        b.nodes[b.count] = node;
+        b.count += 1;
     }
-    return .{ .off = start, .len = b.pool_len - start };
+    // apply walks a subtree from its first node to its size: each one must
+    // end inside its parent, and the first one must hold the rest.
+    const all = b.nodes[0..b.count];
+    if (all.len != 0 and all[0].size != all.len) return message.fail("node 1: size must count every node", .{});
+    for (all, 0..) |*parent, at| {
+        var child = at + 1;
+        while (child < at + parent.size) : (child += all[child].size) {
+            if (child + all[child].size > at + parent.size) return message.fail("node {d} ends past its parent", .{child + 1});
+        }
+    }
+    return .{ .nodes = all, .pool = b.pool[0..b.pool_len] };
 }
 
-fn slot(l: Lua, table: c_int, keys: c_int, field: [:0]const u8, path: []const u8, message: *Diagnostic) Error!Slot {
+/// A string field, or a list of strings joined with `separator`.
+fn texts(b: *Builder, l: Lua, node: c_int, field: [:0]const u8, i: usize, message: *Diagnostic) Error!Str {
     defer l.pop(1);
-    switch (l.rawGetField(table, field)) {
+    switch (l.rawGetField(node, field)) {
+        .nil => return .{},
+        .string => return b.intern(l.stringAt(-1).?) orelse message.fail("the view's text is longer than {d} bytes", .{max_pool}),
+        .table => {
+            const start = b.pool_len;
+            for (1..l.rawLen(-1) + 1) |n| {
+                defer l.pop(1);
+                _ = l.rawGetIndex(-1, @intCast(n));
+                const item = l.stringAt(-1) orelse return message.fail("node {d}: {s} must be a string or a list of strings", .{ i, field });
+                if (n > 1) _ = b.intern(&.{separator}) orelse return message.fail("the view's text is longer than {d} bytes", .{max_pool});
+                _ = b.intern(item) orelse return message.fail("the view's text is longer than {d} bytes", .{max_pool});
+            }
+            return .{ .off = start, .len = b.pool_len - start };
+        },
+        else => return message.fail("node {d}: {s} must be a string or a list of strings", .{ i, field }),
+    }
+}
+
+/// A slot name, added to the slot names at `keys`, or a position from 1.
+fn slot(l: Lua, node: c_int, keys: c_int, field: [:0]const u8, i: usize, message: *Diagnostic) Error!Slot {
+    defer l.pop(1);
+    switch (l.rawGetField(node, field)) {
         .nil => return .{},
         .string => {
-            if (!l.checkStack(3)) return message.fail("{s}: the view is nested too deeply", .{path});
             l.pushValue(-1);
             if (l.rawGet(keys) == .number) {
                 defer l.pop(1);
@@ -251,15 +225,15 @@ fn slot(l: Lua, table: c_int, keys: c_int, field: [:0]const u8, path: []const u8
             return .{ .from = .index, .index = @intCast(l.toInteger(-1).?) },
         else => {},
     }
-    return message.fail("{s}.{s} must be a slot name or a position from 1", .{ path, field });
+    return message.fail("node {d}: {s} must be a slot name or a position from 1", .{ i, field });
 }
 
-fn number(l: Lua, table: c_int, field: [:0]const u8, path: []const u8, message: *Diagnostic) Error!?f64 {
+fn number(l: Lua, node: c_int, field: [:0]const u8, i: usize, message: *Diagnostic) Error!?f64 {
     defer l.pop(1);
-    return switch (l.rawGetField(table, field)) {
+    return switch (l.rawGetField(node, field)) {
         .nil => null,
         .number => l.toNumber(-1).?,
-        else => message.fail("{s}.{s} must be a number", .{ path, field }),
+        else => message.fail("node {d}: {s} must be a number", .{ i, field }),
     };
 }
 
@@ -603,17 +577,17 @@ test "View: formatFixed matches the exact formatting" {
     }
 }
 
-/// Compile the tree that `code` returns, then push the compiled view.
+/// Pack the nodes that `code` returns, then push the packed view.
 fn testView(code: [:0]const u8, b: *Builder, l: Lua, message: *Diagnostic) !void {
     if (!l.loadString(code) or !l.pcall(0, 1)) return error.LuaFailed;
     l.createTable(0, 0);
-    const view = try compile(b, l, -2, -1, message);
+    const view = try pack(b, l, -2, -1, message);
     view.push(l, -1);
     l.replace(-3);
     l.pop(1);
 }
 
-test "View: compile flattens the tree, apply resolves values" {
+test "View: pack reads the nodes, apply resolves values" {
     const gpa = testing.allocator;
     const l = Lua.init(&gpa) orelse return error.OutOfMemory;
     defer l.close();
@@ -622,12 +596,17 @@ test "View: compile flattens the tree, apply resolves values" {
     defer testing.allocator.destroy(b);
     var message: Diagnostic = .{};
     try testView(
-        \\return { kind = "column",
-        \\  { kind = "text", text = "Ticket" },
-        \\  { kind = "number", value = "mid", decimals = 2, prefix = "$" },
-        \\  { kind = "when", cond = "busy", { kind = "text", value = "status" } },
-        \\  { kind = "each", list = "orders", { kind = "row", { kind = "text", value = 1 }, { kind = "button", id = "cancel", label = "x" } } },
-        \\  { kind = "select", id = "side", options = { "buy", "sell" }, value = "side" },
+        \\return {
+        \\  { kind = "column", size = 10 },
+        \\  { kind = "text", size = 1, text = "Ticket" },
+        \\  { kind = "number", size = 1, value = "mid", decimals = 2, prefix = "$" },
+        \\  { kind = "when", size = 2, flag = "busy" },
+        \\  { kind = "text", size = 1, value = "status" },
+        \\  { kind = "each", size = 4, value = "orders" },
+        \\  { kind = "row", size = 3 },
+        \\  { kind = "text", size = 1, value = 1 },
+        \\  { kind = "button", size = 1, id = "cancel", text = "x" },
+        \\  { kind = "select", size = 1, id = "side", text = { "buy", "sell" }, value = "side" },
         \\}
     , b, l, &message);
     try testing.expectEqual(10, b.count);
@@ -657,15 +636,29 @@ test "View: compile flattens the tree, apply resolves values" {
     try testing.expect(first != (try apply(l, -2, -1, out, &message)).hash);
 }
 
-test "View: compile names the node that is wrong" {
+test "View: pack refuses nodes the kernel cannot read safely" {
     const gpa = testing.allocator;
     const l = Lua.init(&gpa) orelse return error.OutOfMemory;
     defer l.close();
     const b = try testing.allocator.create(Builder);
     defer testing.allocator.destroy(b);
-    var message: Diagnostic = .{};
-    try testing.expectError(error.Failed, testView("return { kind = 'column', { kind = 'button', label = 'Go' } }", b, l, &message));
-    try testing.expectEqualStrings("view[1]: a button needs an id", message.text);
+    const cases = [_][2][:0]const u8{
+        .{ "return { { kind = 'column', size = 1 }, { kind = 'text', size = 1 } }", "node 1: size must count every node" },
+        .{ "return { { kind = 'column', size = 3 }, { kind = 'row', size = 3 }, { kind = 'text', size = 1 } }", "node 2: size must count its subtree" },
+        .{ "return { { kind = 'column', size = 4 }, { kind = 'row', size = 2 }, { kind = 'row', size = 2 }, { kind = 'text', size = 1 } }", "node 3 ends past its parent" },
+        .{ "return { { kind = 'nope', size = 1 } }", "node 1 has no widget kind" },
+        .{ "return { { kind = 'number', size = 1, decimals = 1.5 } }", "node 1: decimals must be an integer from 0 to 18" },
+        .{ "return { { kind = 'text', size = 1, value = 0 } }", "node 1: value must be a slot name or a position from 1" },
+    };
+    for (cases) |case| {
+        var message: Diagnostic = .{};
+        l.setTop(0);
+        testView(case[0], b, l, &message) catch {
+            try testing.expectEqualStrings(case[1], message.text);
+            continue;
+        };
+        return error.TestExpectedError;
+    }
 }
 
 test "View: a table's cells take no widgets" {
@@ -676,7 +669,7 @@ test "View: a table's cells take no widgets" {
     const b = try testing.allocator.create(Builder);
     defer testing.allocator.destroy(b);
     var message: Diagnostic = .{};
-    try testView("return { kind = 'table', columns = { 'a', 'b' }, rows = 'rows' }", b, l, &message);
+    try testView("return { { kind = 'table', size = 1, text = { 'a', 'b' }, value = 'rows' } }", b, l, &message);
     try testing.expect(l.loadString(
         \\local r = {} for i = 1, 5000 do r[i] = { i, i * 0.5 } end return { rows = r }
     ) and l.pcall(0, 1));
